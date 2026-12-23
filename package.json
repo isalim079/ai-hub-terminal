@@ -1,5 +1,5 @@
 {
-  "name": "@ai-hub-cli/cli",
+  "name": "ai-hub-cli",
   "version": "0.1.0-dev",
   "description": "Switch between coding agents, accounts and models in one terminal chat.",
   "license": "MIT",

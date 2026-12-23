@@ -20,6 +20,7 @@ try {
   ], { stdio: 'inherit' });
   npm('pack', '--pack-destination', tmp);
   const archive = fs.readdirSync(tmp).find(name => name.endsWith('.tgz'));
+  assert.equal(archive, `ai-hub-cli-${pkg.version}.tgz`);
   npm('install', '--global', '--prefix', prefix, '--ignore-scripts', path.join(tmp, archive));
 
   const bin = win ? prefix : path.join(prefix, 'bin');

@@ -1,44 +1,38 @@
-# Publishing AI Hub on npm
+# Publishing AI Hub
 
-The executable is always called `ai-hub`. The package name in `package.json` controls what people type after `npm install -g`.
+`ai-hub-cli` is an unscoped public npm package. Its terminal command is `ai-hub`. A personal npm account can publish it if the name is available or the account is already a maintainer. You don’t need an organization.
 
-## Choose a name
+## Before publishing
 
-The proposed name is `@ai-hub-cli/cli`. You need permission to publish packages under the npm user or organization named `ai-hub-cli`. If you already have an npm account, you can use your username as the scope instead. For example, the npm user `alex` could use `@alex/ai-hub`.
-
-1. Run `npm login` and then `npm whoami` to check the active user.
-2. Choose a scope you control. To change the name, run `npm pkg set name="@alex/ai-hub"` with your own username. If you prefer an unscoped name, check `npm view ai-hub-cli` first. Only the registry can confirm that you can claim a name.
-3. Update the install example in the README to match the final name and remove the local preview wording before release.
-
-## Test a local build
-
-Run these commands from the source directory with Go and Node.js installed.
+Enable [two-factor authentication](https://docs.npmjs.com/configuring-two-factor-authentication/) on your npm account. From the project folder, sign in and check the registry.
 
 ```sh
-npm test
-npm pack
+npm login --auth-type=web
+npm whoami
+npm view ai-hub-cli maintainers repository.url
 ```
 
-The test installs the archive in a temporary global directory and checks the version and help output. To keep the CLI installed on your computer, run `npm install -g ./filename.tgz` using the filename printed by `npm pack`.
+For the first release, a 404 means the registry has no public entry for this exact name. npm still decides whether the name is allowed when you publish. If a different project owns the name, stop and choose another one. If the registry is unreachable, retry from a connected terminal.
 
-## Publish a public release
+## Publish the tested preview
 
-When ready to release version 0.1.0, use the following commands. The last command uploads the package to the public registry. Follow npm’s authentication prompts.
+The preview archive in `releases` contains the launcher, six native executables, package metadata, license and README. Verify its checksum against `releases/SHA256SUMS` before publishing. These commands intentionally put the preview on the `latest` tag for installation by name.
 
 ```sh
-npm version 0.1.0 --no-git-tag-version
-npm test
-npm publish --access public --dry-run
-npm publish --access public
+npm publish ./releases/ai-hub-cli-0.1.0-dev.tgz --access public --tag latest --dry-run
+npm publish ./releases/ai-hub-cli-0.1.0-dev.tgz --access public --tag latest
 ```
 
-Review the dry run before uploading. It should list the six native executables, launcher, package metadata, README and MIT license. For each later release, choose a new version number. The packaging script embeds that version in the Go binaries.
+Complete npm’s authentication prompt. Keep tokens, recovery codes and one-time passwords private.
 
-Verify the release from another directory, substituting your final package name if you changed it.
+## Verify the public package
 
 ```sh
-npm install -g @ai-hub-cli/cli
+npm view ai-hub-cli@latest version repository.url
+npm i -g ai-hub-cli
 ai-hub --version
 ```
 
-See npm’s guides to [scopes](https://docs.npmjs.com/cli/v11/using-npm/scope/) and [publishing a public scoped package](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/).
+## Later releases
+
+Use a new version for every release. With Node.js, npm and Go installed, change the version in `package.json`, run `npm test`, then run `npm pack --pack-destination releases`. Update the checksum and release links. Review the new archive before publishing it. The build embeds the npm version in all six executables.

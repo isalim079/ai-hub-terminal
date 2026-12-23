@@ -10,29 +10,25 @@ AI Hub is free and [MIT licensed](LICENSE). You still need access to the agents 
 
 You need at least one supported CLI on your PATH. It’s easiest to sign in to that CLI first. You can also sign in to Codex and Claude from AI Hub.
 
-### Install the public preview
+### Install AI Hub
 
-[Download AI Hub 0.1.0-dev](https://raw.githubusercontent.com/isalim079/ai-hub/d7fd875950ce83830a017d7571b1283cd2354247/releases/ai-hub-0.1.0-dev.tgz) · [SHA-256 checksum](releases/SHA256SUMS)
+The npm package is named `ai-hub-cli`. Run it with `ai-hub`. The installer includes native executables for macOS, Windows and Linux on x64 and ARM64. You need [Node.js](https://nodejs.org/) 18 or newer.
 
-You need [Node.js](https://nodejs.org/) 18 or newer. The archive includes executables for macOS, Windows and Linux on x64 and ARM64. You don’t need Go to use this build.
+**Preview download** — [Download AI Hub 0.1.0-dev](https://raw.githubusercontent.com/isalim079/ai-hub/main/releases/ai-hub-cli-0.1.0-dev.tgz) · [SHA-256 checksum](https://github.com/isalim079/ai-hub/blob/main/releases/SHA256SUMS)
 
-**npm** — Open a terminal in the folder where you saved the archive and run these commands. Installing the downloaded file works even if npm blocks remote tarball URLs.
+Open a terminal in the download folder. Choose one of the following commands to install the preview globally.
 
 ```sh
-npm install -g ./ai-hub-0.1.0-dev.tgz
+npm install -g ./ai-hub-cli-0.1.0-dev.tgz
+```
+
+With Yarn Classic, use `yarn global add file:./ai-hub-cli-0.1.0-dev.tgz`. With modern Yarn, run `yarn dlx -p "ai-hub-cli@file:/absolute/path/ai-hub-cli-0.1.0-dev.tgz" ai-hub` from your project directory, using the absolute path to your download.
+
+**Registry installation** — Once this project’s first npm release is published, you can install it by name.
+
+```sh
+npm i -g ai-hub-cli
 ai-hub --version
-```
-
-**Yarn Classic** — From the download folder, run the following command.
-
-```sh
-yarn global add file:./ai-hub-0.1.0-dev.tgz
-```
-
-**Modern Yarn** — To try AI Hub in a project for one session, run this from the project folder and replace the example path with the absolute path to your download.
-
-```sh
-yarn dlx -p "@ai-hub-cli/cli@file:/absolute/path/ai-hub-0.1.0-dev.tgz" ai-hub
 ```
 
 ### Build from source
@@ -146,4 +142,4 @@ Run `go test ./...` and `go vet ./...` from this folder. The tests use simulated
 
 From a source checkout with Node.js, npm and Go installed, run `npm test` to test the Go code and a global npm installation in a temporary directory. Run `npm pack` to build all six executables and create the archive in the current folder. The published package contains the launcher, executables, license, README and package metadata.
 
-See `PUBLISHING.md` in the source checkout for instructions on choosing an npm scope and publishing a release.
+See `PUBLISHING.md` in the source checkout for instructions on publishing a release.
