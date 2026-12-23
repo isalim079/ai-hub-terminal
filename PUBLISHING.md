@@ -21,11 +21,26 @@ Run the tests before packing. The archive contains the launcher, six native exec
 ```sh
 npm test
 npm pack --pack-destination releases
-npm publish ./releases/ai-hub-terminal-0.1.0.tgz --access public --tag latest --dry-run
-npm publish ./releases/ai-hub-terminal-0.1.0.tgz --access public --tag latest
+npm publish ./releases/ai-hub-terminal-0.2.0.tgz --access public --tag next --dry-run
+npm publish ./releases/ai-hub-terminal-0.2.0.tgz --access public --tag next
 ```
 
 Complete npm’s authentication prompt. Keep tokens, recovery codes and one-time passwords private.
+
+## Release checks
+
+Before promoting `0.2.0`, record the tested CLI versions and pass the following checks in a disposable Git project.
+
+| Provider | Live check |
+| --- | --- |
+| Codex | Attach a PNG, approve a file action through App Server, and see the change in `/diff`. |
+| Copilot | Verify account model discovery or select Auto. Approve one tool request and decline another. Confirm both turns end clearly. |
+| Antigravity | Switch from another provider in the same chat, check a reported effort, and verify follow-up context. |
+| Claude, Cursor and OpenCode | Run a discovery and reply smoke test when signed-in accounts are available. Record skipped checks explicitly. |
+
+Verify that a fresh launch is blank, `/history` restores the saved chat, and Ctrl+C during a reply keeps the terminal usable. Run clean npm installation checks on macOS, Windows, and Linux and a Yarn installation check. Keep accounts and tokens out of test fixtures. A test double can exercise quota exhaustion without using a real account's quota.
+
+Publish under `next` and install that tag to verify the exact registry artifact. Once the checks pass, promote the same version with `npm dist-tag add ai-hub-terminal@0.2.0 latest`.
 
 ## Verify the public package
 

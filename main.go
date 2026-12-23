@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 const help = `
   Enter       Send a message in the current chat
@@ -21,6 +21,11 @@ const help = `
   /accounts   View connected accounts and change labels
   /effort     Change reasoning effort for the current model
   /refresh    Check installed agents and clear the model cache
+  /attach    Add an image or text file to the next message
+  /detach    Remove an attachment
+  /diff      Show staged and unstaged changes
+  /doctor    Show provider diagnostics
+  /tools     Review tool activity from this chat
   /help       Show this guide
   /quit       Exit AI Hub
 
@@ -30,19 +35,23 @@ const help = `
 
 type hub struct {
 	*ui
-	disk           store
-	cfg            settings
-	current        chat
-	models         map[string]catalogue
-	connected      map[string]bool
-	discoveryNotes map[string]string
-	pending        chan connection
-	remaining      int
-	cancelScan     context.CancelFunc
-	scanContext    context.Context
-	slots          chan struct{}
-	fetching       map[string]chan connection
-	changed        chan struct{}
+	disk             store
+	cfg              settings
+	current          chat
+	models           map[string]catalogue
+	connected        map[string]bool
+	discoveryNotes   map[string]string
+	providerVersions map[string]string
+	attachments      []attachment
+	draftRetry       string
+	tools            []toolActivity
+	pending          chan connection
+	remaining        int
+	cancelScan       context.CancelFunc
+	scanContext      context.Context
+	slots            chan struct{}
+	fetching         map[string]chan connection
+	changed          chan struct{}
 }
 
 func main() {
@@ -127,7 +136,7 @@ func (h *hub) run() error {
 			continue
 		}
 		if strings.HasPrefix(message, "/") && !strings.HasPrefix(message, "//") {
-			if err := h.command(strings.ToLower(message)); err != nil {
+			if err := h.command(message); err != nil {
 				return err
 			}
 		} else {
@@ -143,10 +152,29 @@ func (h *hub) run() error {
 }
 func (h *hub) fresh() {
 	h.current = chat{Project: h.disk.project, Active: h.cfg.Default, Threads: map[string]thread{}}
+	h.attachments = nil
+	h.tools = nil
+	h.draftRetry = ""
 }
 
 func (h *hub) command(command string) error {
-	switch command {
+	if path, ok := strings.CutPrefix(command, "/attach "); ok {
+		h.addAttachment(path)
+		return nil
+	}
+	switch strings.ToLower(command) {
+	case "/attach":
+		if path := h.ask("Path to an image or text file"); path != "" {
+			h.addAttachment(path)
+		}
+	case "/detach":
+		h.detach()
+	case "/doctor":
+		h.doctor()
+	case "/tools":
+		h.showTools()
+	case "/diff":
+		h.diff()
 	case "/quit", "/exit":
 		h.done = true
 	case "/help", "/":
@@ -209,7 +237,7 @@ func (h *hub) command(command string) error {
 			h.print("New chats will open with %s.\n", clean(h.cfg.describe(t)))
 		}
 	default:
-		key := strings.TrimPrefix(command, "/")
+		key := strings.TrimPrefix(strings.ToLower(command), "/")
 		if key == "model" {
 			key = ""
 		} else if names[key] == "" {
@@ -261,6 +289,9 @@ func (h *hub) history() {
 
 func (h *hub) showChat(c chat) {
 	h.clearLog()
+	h.attachments = nil
+	h.tools = nil
+	h.draftRetry = ""
 	h.current = c
 	if h.screen != nil {
 		var transcript strings.Builder
@@ -277,6 +308,9 @@ func (h *hub) showChat(c chat) {
 
 func (h *hub) reply(q string) error {
 	c := &h.current
+	if len(h.attachments) > 0 {
+		h.draftRetry = q
+	}
 	if c.Active.Profile == "" || c.Active.Model == "" {
 		h.print("Use /add-account to connect, then /model to choose a model.\n")
 		return nil
@@ -311,13 +345,19 @@ func (h *hub) reply(q string) error {
 	send := func(account profile, selected target) (string, thread, error) {
 		request := *c
 		request.Active = selected
-		return h.waitReply(func(show func(string)) (string, thread, error) {
-			return account.send(ctx, request, q, show)
+		return h.waitReply(ctx, func(show func(string), approve func(permissionRequest) string, activity func(toolActivity)) (string, thread, error) {
+			return account.sendTurn(ctx, request, q, turnOptions{
+				show: show, approve: approve, attachments: h.attachments, interactive: h.screen != nil,
+				activity: func(event toolActivity) {
+					event.Provider = names[account.Agent]
+					activity(event)
+				},
+			})
 		})
 	}
 	active := c.Active
 	text, t, err := send(p, active)
-	if errors.Is(err, errUsageLimit) && ctx.Err() == nil {
+	if errors.Is(err, errUsageLimit) && len(h.attachments) == 0 && ctx.Err() == nil {
 		h.collect(false)
 		for _, next := range h.mediumAlternatives(active) {
 			if ctx.Err() != nil {
@@ -342,6 +382,10 @@ func (h *hub) reply(q string) error {
 		return nil
 	}
 	if err != nil {
+		if len(h.attachments) > 0 {
+			h.draftRetry = q
+			h.print("Attachments kept in your draft.\n")
+		}
 		h.print("Unable to continue: %s\n", clean(err.Error()))
 		if errors.Is(err, errUsageLimit) {
 			h.print("No available fallback with confirmed medium effort. Use /model to choose another model.\n")
@@ -350,7 +394,9 @@ func (h *hub) reply(q string) error {
 	}
 	c.Turns = append(c.Turns, turn{c.Active, q, text})
 	t.Seen = len(c.Turns)
-	c.Threads[p.ID] = t
+	c.Threads[c.Active.Profile] = t
+	h.attachments = nil
+	h.draftRetry = ""
 	return h.saveChat()
 }
 

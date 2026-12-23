@@ -176,6 +176,7 @@ func (h *hub) refresh() error {
 	}
 	h.connected = map[string]bool{}
 	h.discoveryNotes = map[string]string{}
+	h.providerVersions = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancelScan = cancel
 	h.scanContext = ctx
@@ -201,7 +202,8 @@ func (h *hub) refresh() error {
 			}
 			timeout, stop := context.WithTimeout(ctx, limit)
 			defer stop()
-			ch <- p.probe(timeout, project)
+			state := p.probe(timeout, project)
+			ch <- state
 			notifyDiscovery(changed)
 		}(p, h.pending)
 	}

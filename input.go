@@ -26,6 +26,11 @@ func (h *hub) commands() []row {
 		{"/history", "Restore a chat in this folder"},
 		{"/default", "Choose a default for new chats"}, {"/new", "Start a fresh conversation"},
 		{"/refresh", "Check sign-ins and reload available models"},
+		{"/attach", "Attach an image or text file"},
+		{"/detach", "Remove an attachment"},
+		{"/diff", "Review staged and unstaged changes"},
+		{"/doctor", "Check provider versions and availability"},
+		{"/tools", "Review recent tool activity"},
 	}
 	for _, agent := range agents {
 		if len(h.profiles(agent)) > 0 {
@@ -62,6 +67,7 @@ const (
 	kPasteEnd
 	kEOF
 	kIgnore
+	kNewline
 )
 
 func (s *screen) key() rune {
@@ -79,6 +85,10 @@ func (s *screen) key() rune {
 		return 27
 	}
 	p, err := rd.Peek(1)
+	if err == nil && (p[0] == '\r' || p[0] == '\n') {
+		rd.ReadByte()
+		return kNewline
+	}
 	if err != nil || p[0] != '[' && p[0] != 'O' {
 		return 27
 	}
@@ -113,6 +123,8 @@ func (s *screen) key() rune {
 		return kPageUp
 	case "6~":
 		return kPageDown
+	case "13;2u", "13;2:1u", "27;2;13~":
+		return kNewline
 	case "200~":
 		return kPaste
 	case "201~":
@@ -153,8 +165,46 @@ func (s *screen) next(update func()) rune {
 		}
 	}
 }
+
+// After the opening marker, read the payload as data until the closing
+// marker, even if that marker crosses a buffered-read boundary.
+func (s *screen) readPaste(multiline bool) ([]rune, error) {
+	const end = "[201~"
+	var text strings.Builder
+	for {
+		part, err := s.h.in.ReadString(27)
+		if err != nil {
+			return nil, err
+		}
+		text.WriteString(part[:len(part)-1])
+		tail, err := s.h.in.Peek(len(end))
+		if err != nil {
+			return nil, err
+		}
+		if string(tail) == end {
+			s.h.in.Discard(len(end))
+			break
+		}
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(text.String(), "\r\n", "\n"), "\r", "\n")
+	var paste []rune
+	for _, r := range normalized {
+		if !multiline && (r == '\n' || r == '\t') {
+			r = ' '
+		}
+		if unicode.IsPrint(r) || r == '\n' || r == '\t' {
+			paste = append(paste, r)
+		}
+	}
+	return paste, nil
+}
+
 func (s *screen) resetInput() {
 	s.text = ""
+	s.draft = nil
+	s.pastes = nil
+	s.draftTop = 0
+	s.multiline = false
 	s.cursor = 0
 	s.menu = panel{}
 	s.placeholder = "Message AI Hub   ·   / for commands"
@@ -183,11 +233,25 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 	}
 	var value []rune
 	var pos, caret int
+	pasted := false
+	if main && s.h.draftRetry != "" {
+		value = []rune(s.h.draftRetry)
+		caret = len(value)
+		s.h.draftRetry = ""
+		pasted = true
+	}
+	nextPaste := kNewline - 1
 
 	for {
+		if len(value) == 0 {
+			pasted = false
+			s.pastes = nil
+		}
+		s.draft = value
 		s.text = string(value)
 		s.cursor = caret
-		slash := main && strings.HasPrefix(s.text, "/") && !strings.HasPrefix(s.text, "//")
+		slash := main && !pasted && !strings.ContainsRune(s.text, '\n') && strings.HasPrefix(s.text, "/") && !strings.HasPrefix(s.text, "//")
+		s.multiline = main && !slash
 		var options []row
 		title := prompt
 		if picker {
@@ -228,21 +292,23 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			return "", -1
 		}
 		if key == kPaste {
-			var paste []rune
-			for {
-				ch := s.next(refreshChoices)
-				if ch == kEOF {
-					s.h.done = true
-					return "", -1
+			paste, err := s.readPaste(main)
+			if err != nil {
+				s.h.done = true
+				return "", -1
+			}
+			if main && len(paste) > 0 {
+				if s.h.pasteImage(string(paste)) {
+					continue
 				}
-				if ch == kPasteEnd {
-					break
-				}
-				if ch == '\r' {
-					ch = '\n'
-				}
-				if unicode.IsPrint(ch) || ch == '\n' || ch == '\t' {
-					paste = append(paste, ch)
+				pasted = true
+				if len(paste) > largePasteSize {
+					if s.pastes == nil {
+						s.pastes = map[rune][]rune{}
+					}
+					s.pastes[nextPaste] = paste
+					paste = []rune{nextPaste}
+					nextPaste--
 				}
 			}
 			value = append(value[:caret], append(paste, value[caret:]...)...)
@@ -254,6 +320,8 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 		case 3, 4, 27:
 			if main && len(value) > 0 {
 				value = nil
+				pasted = false
+				s.pastes = nil
 				caret = 0
 				pos = 0
 				continue
@@ -266,10 +334,14 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			}
 			return "", -1
 		case kUp, kDown:
+			direction := 1
 			if key == kUp {
-				pos--
+				direction = -1
+			}
+			if s.multiline {
+				caret = s.moveDraft(direction)
 			} else {
-				pos++
+				pos += direction
 			}
 			continue
 		case kPageUp:
@@ -292,16 +364,23 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			s.scroll = 0
 			continue
 		case 21:
+			for _, r := range value[:caret] {
+				delete(s.pastes, r)
+			}
 			value = value[caret:]
 			caret = 0
 			pos = 0
 			continue
 		case 11:
+			for _, r := range value[caret:] {
+				delete(s.pastes, r)
+			}
 			value = value[:caret]
 			pos = 0
 			continue
 		case 8, 127:
 			if caret > 0 {
+				delete(s.pastes, value[caret-1])
 				value = append(value[:caret-1], value[caret:]...)
 				caret--
 				pos = 0
@@ -309,6 +388,7 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			continue
 		case kDelete:
 			if caret < len(value) {
+				delete(s.pastes, value[caret])
 				value = append(value[:caret], value[caret+1:]...)
 				pos = 0
 			}
@@ -320,6 +400,20 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 				pos = 0
 			}
 			continue
+		case 15, 18:
+			if main && len(s.h.attachments) > 0 {
+				s.h.draftRetry = s.expandDraft(value)
+				if key == 15 {
+					return "/model", -1
+				}
+				return "/detach", -1
+			}
+			continue
+		case kNewline:
+			if !main {
+				continue
+			}
+			key = '\n'
 		case '\r', '\n':
 			s.scroll = 0
 			if picker {
@@ -335,9 +429,16 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			if slash && len(options) > 0 {
 				return options[pos].label, -1
 			}
-			return strings.TrimSpace(s.text), -1
+			text := s.expandDraft(value)
+			if pasted || strings.ContainsRune(text, '\n') {
+				if strings.HasPrefix(text, "/") {
+					text = "/" + text
+				}
+				return text, -1
+			}
+			return strings.TrimSpace(text), -1
 		}
-		if !unicode.IsPrint(key) {
+		if !unicode.IsPrint(key) && key != '\n' {
 			continue
 		}
 		value = append(value, 0)

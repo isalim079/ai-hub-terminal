@@ -39,7 +39,17 @@ Open AI Hub in a project you trust. It checks sign-ins in the background. A CLI 
 
 Type `/` for commands. Press **Esc** to go back from a picker. While the model works, an animated status appears below your message. Press **Ctrl+C** to cancel.
 
-If the provider reports a usage limit before replying or running a tool, AI Hub tries the next connected model with confirmed `medium` effort. It checks the current account first, then other connected accounts. A successful fallback becomes the active model for the chat.
+If the provider reports a usage limit before replying or running a tool, AI Hub tries the next connected model with confirmed `medium` effort. It checks the current account first, then other connected accounts. A successful fallback becomes the active model for the chat. A message with explicit attachments stays with the selected provider so files are never sent to another provider automatically.
+
+Long drafts wrap as you type. Use **Alt+Enter** to insert a newline, or **Shift+Enter** if your terminal forwards it. Pasting keeps the text in your draft until you press **Enter**. A paste over 1,000 characters appears as a single placeholder. Move just past it and press **Backspace** to remove the whole block.
+
+When Codex App Server, Copilot, or another ACP provider asks to run a tool, AI Hub shows the request and the details the provider supplied. Choose **Allow once** to continue or **Decline** to skip that action. Providers still apply their own tool and filesystem permissions.
+
+## Attach a file
+
+Use `/attach path/to/file` or paste an existing image path. Image and text attachments appear above the composer. Press **Ctrl+O** to switch models while keeping the draft, or **Ctrl+R** to remove an attachment. Each draft accepts up to four files. Images are limited to 5 MiB each and UTF-8 text files to 128 KiB each.
+
+Image uploads use Codex App Server or ACP providers that advertise image input. Claude print mode supports text attachments in this build. AI Hub sends attachments only on the current turn and leaves the original attachment payload out of its saved history. The receiving provider may retain the files or text in its own session.
 
 ## Chat commands
 
@@ -54,6 +64,10 @@ If the provider reports a usage limit before replying or running a tool, AI Hub 
 | `/add-account` | See supported CLIs, sign in or link an existing profile. |
 | `/accounts` | Review connected accounts or rename a Codex or Claude profile. |
 | `/refresh` | Check for newly installed CLIs, changed logins and models. |
+| `/attach`, `/detach` | Add or remove a file in the current draft. |
+| `/diff` | Review staged and unstaged Git changes. |
+| `/tools` | Inspect recent tool actions and output from the open chat. |
+| `/doctor` | Check installed versions, sign-in status and model availability. |
 | `/help`, `/quit` | Show the guide or close AI Hub. |
 
 ## Use several accounts
@@ -70,7 +84,7 @@ AI Hub has adapters for six CLIs. It ships no model catalog or reasoning presets
 
 | CLI | Model discovery |
 | --- | --- |
-| Codex | Uses [App Server](https://developers.openai.com/codex/app-server/) for account, model and effort information. If unavailable, visible entries in that profile’s local model cache are marked **cached**. |
+| Codex | Uses [App Server](https://developers.openai.com/codex/app-server/) for models, interactive turns, and supported tool approvals. If unavailable, visible entries in that profile’s local model cache are marked **cached**. |
 | Claude Code | Reads model options from the [Claude CLI](https://code.claude.com/docs/en/cli-reference) initialization response. |
 | Antigravity | Checks `agy login --status` and reads model options from `agy acp`. |
 | Cursor | Checks `cursor-agent` or `agent` status and reads its ACP options. |
@@ -108,7 +122,7 @@ Try changing your default, quitting, and reopening an old chat from the same fol
 
 ## Development
 
-Run `go test ./...` and `go vet ./...` from this folder. The tests use simulated CLIs, so they don’t require subscriptions or spend model credits. The CI workflow targets macOS, Linux and Windows.
+Run `go test ./...` and `go vet ./...` from this folder. The tests use simulated CLIs, so they don’t require subscriptions or spend model credits. See [the release checklist](PUBLISHING.md) for the separate live compatibility checks. The CI workflow targets macOS, Linux and Windows.
 
 ### Packaging for npm
 

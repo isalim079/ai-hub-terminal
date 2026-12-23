@@ -12,17 +12,30 @@ import (
 )
 
 type fields = map[string]any
+type rpcEvent struct {
+	ID     any
+	Method string
+	Error  *struct{ Message string }
+	Result json.RawMessage
+	Params json.RawMessage
+}
+
 type rpc struct {
-	cmd          *exec.Cmd
-	input        io.WriteCloser
-	stop         func() bool
-	enc          interface{ Encode(any) error }
-	dec          interface{ Decode(any) error }
-	seq          int
-	options      []configOption
-	text         strings.Builder
-	show         func(string)
-	toolActivity bool
+	cmd              *exec.Cmd
+	input            io.WriteCloser
+	stop             func() bool
+	enc              interface{ Encode(any) error }
+	dec              interface{ Decode(any) error }
+	seq              int
+	options          []configOption
+	text             strings.Builder
+	show             func(string)
+	toolActivity     bool
+	permissionDenied bool
+	images           bool
+	onEvent          func(rpcEvent) (bool, error)
+	activity         func(toolActivity)
+	approve          func(permissionRequest) string
 }
 
 func startRPC(ctx context.Context, p profile, args ...string) (*rpc, error) {
@@ -78,50 +91,43 @@ func (r *rpc) call(method string, params fields, dst any) error {
 		return err
 	}
 	for {
-		var ev struct {
-			ID     any
-			Method string
-			Error  *struct{ Message string }
-			Result json.RawMessage
-			Params struct {
-				Update struct {
-					SessionUpdate string
-					ConfigOptions []configOption
-					Content       struct{ Type, Text string }
-				}
-			}
-		}
+		var ev rpcEvent
 		if err := r.dec.Decode(&ev); err != nil {
-			return fmt.Errorf("%s: %w (check CLI login and version)", method, err)
+			var syntax *json.SyntaxError
+			var value *json.UnmarshalTypeError
+			if errors.As(err, &syntax) || errors.As(err, &value) {
+				return fmt.Errorf("%s: CLI returned an invalid protocol message", method)
+			}
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("%s: CLI closed before replying", method)
+			}
+			return fmt.Errorf("%s: %w", method, err)
 		}
 		if ev.Method != "" {
+			if r.onEvent != nil {
+				handled, err := r.onEvent(ev)
+				if err != nil {
+					return err
+				}
+				if handled {
+					continue
+				}
+			}
 			if ev.ID != nil {
-				// No tool approvals are granted on behalf of the user.
 				reply := fields{"jsonrpc": "2.0", "id": ev.ID}
 				if ev.Method == "session/request_permission" {
-					reply["result"] = fields{"outcome": fields{"outcome": "cancelled"}}
-					if r.show != nil {
-						r.show("\n[Tool permission declined by AI Hub]\n")
+					reply["result"] = r.permissionOutcome(ev.Params)
+					if err := r.enc.Encode(reply); err != nil {
+						return err
 					}
-				} else {
-					reply["error"] = fields{"code": -32601, "message": "Unsupported client method"}
-				}
-				if err := r.enc.Encode(reply); err != nil {
+				} else if err := r.unsupported(ev.ID); err != nil {
 					return err
 				}
 			}
-			u := ev.Params.Update
-			if ev.Method == "session/request_permission" || strings.HasPrefix(u.SessionUpdate, "tool_call") {
+			if ev.Method == "session/request_permission" {
 				r.toolActivity = true
-			}
-			if u.SessionUpdate == "config_option_update" {
-				r.options = u.ConfigOptions
-			}
-			if ev.Method == "session/update" && u.SessionUpdate == "agent_message_chunk" && u.Content.Type == "text" {
-				r.text.WriteString(u.Content.Text)
-				if r.show != nil {
-					r.show(u.Content.Text)
-				}
+			} else if ev.Method == "session/update" {
+				r.sessionUpdate(ev.Params)
 			}
 			continue
 		}
@@ -135,6 +141,86 @@ func (r *rpc) call(method string, params fields, dst any) error {
 			return nil
 		}
 		return json.Unmarshal(ev.Result, dst)
+	}
+}
+
+func (r *rpc) unsupported(id any) error {
+	return r.enc.Encode(fields{"jsonrpc": "2.0", "id": id, "error": fields{"code": -32601, "message": "Unsupported client method"}})
+}
+
+func (r *rpc) emit(text string) {
+	r.text.WriteString(text)
+	if r.show != nil && text != "" {
+		r.show(text)
+	}
+}
+
+func (r *rpc) permissionOutcome(params json.RawMessage) fields {
+	outcome := fields{"outcome": "cancelled"}
+	var request permissionRequest
+	if r.approve != nil && json.Unmarshal(params, &request) == nil {
+		id := r.approve(request)
+		if id != "" && id == request.option("allow_once") {
+			return fields{"outcome": fields{"outcome": "selected", "optionId": id}}
+		} else if id != "" && id == request.option("reject_once") {
+			outcome = fields{"outcome": "selected", "optionId": id}
+		}
+	}
+	r.permissionDenied = true
+	return fields{"outcome": outcome}
+}
+
+// Decode a notification's content only after identifying its variant.
+// Tool records, model settings and assistant messages have different payloads.
+func (r *rpc) sessionUpdate(params json.RawMessage) {
+	var event struct {
+		Update struct {
+			SessionUpdate             string
+			ToolCallID, Title, Status string
+			RawOutput                 json.RawMessage
+			ConfigOptions             json.RawMessage
+			Content                   json.RawMessage
+		}
+	}
+	if json.Unmarshal(params, &event) != nil {
+		return
+	}
+	update := event.Update
+	switch update.SessionUpdate {
+	case "config_option_update":
+		var options []configOption
+		if json.Unmarshal(update.ConfigOptions, &options) == nil {
+			r.options = options
+		}
+	case "agent_message_chunk":
+		r.appendMessage(update.Content)
+	default:
+		if strings.HasPrefix(update.SessionUpdate, "tool_call") {
+			r.toolActivity = true
+			status := update.Status
+			if status == "" && update.SessionUpdate == "tool_call" {
+				status = "pending"
+			}
+			r.report(toolActivity{ID: update.ToolCallID, Title: update.Title, Status: status, Output: string(update.RawOutput)})
+		}
+	}
+}
+
+func (r *rpc) appendMessage(payload json.RawMessage) {
+	var blocks []json.RawMessage
+	if len(payload) > 0 && payload[0] == '[' {
+		if json.Unmarshal(payload, &blocks) != nil {
+			return
+		}
+	} else {
+		blocks = []json.RawMessage{payload}
+	}
+	for _, raw := range blocks {
+		var block struct{ Type, Text string }
+		if json.Unmarshal(raw, &block) != nil || block.Type != "text" || block.Text == "" {
+			continue
+		}
+		r.emit(block.Text)
 	}
 }
 
@@ -203,12 +289,18 @@ func (a acpSession) models() (ids []string, key, current string) {
 	return ids, "", a.Models.CurrentModelID
 }
 func (r *rpc) openSession(dir, id string) (acpSession, bool, error) {
-	var init struct{ AgentCapabilities struct{ LoadSession bool } }
+	var init struct {
+		AgentCapabilities struct {
+			LoadSession        bool
+			PromptCapabilities struct{ Image bool }
+		}
+	}
 	var session acpSession
 	err := r.call("initialize", fields{"protocolVersion": 1, "clientCapabilities": fields{}}, &init)
 	if err != nil {
 		return session, false, err
 	}
+	r.images = init.AgentCapabilities.PromptCapabilities.Image
 	params := fields{"cwd": dir, "mcpServers": []any{}}
 	restoring := id != "" && init.AgentCapabilities.LoadSession
 	method := "session/new"
@@ -227,16 +319,46 @@ func (r *rpc) openSession(dir, id string) (acpSession, bool, error) {
 	return session, restoring, err
 }
 
-func (p profile) send(ctx context.Context, c chat, q string, show func(string)) (string, thread, error) {
+type turnOptions struct {
+	show        func(string)
+	approve     func(permissionRequest) string
+	attachments []attachment
+	interactive bool
+	activity    func(toolActivity)
+}
+
+func (p profile) send(ctx context.Context, c chat, q string, show func(string), approval ...func(permissionRequest) string) (string, thread, error) {
+	opts := turnOptions{show: show}
+	if len(approval) > 0 {
+		opts.approve = approval[0]
+	}
+	return p.sendTurn(ctx, c, q, opts)
+}
+
+func (p profile) sendTurn(ctx context.Context, c chat, q string, opts turnOptions) (string, thread, error) {
 	t := c.Threads[p.ID]
 	if t.ID == "" {
 		t.Seen = 0
 	}
 	model := c.Active.Model
+	if p.Agent == "codex" && (opts.interactive || len(opts.attachments) > 0) {
+		text, th, started, err := p.sendCodex(ctx, c, q, opts)
+		if err == nil || started || len(opts.attachments) > 0 || ctx.Err() != nil {
+			return text, th, err
+		}
+	}
 	if p.Agent == "codex" || p.Agent == "claude" {
-		text, id, err := p.native(ctx, model, c.Active.Effort, c.prompt(q, t.Seen), t.ID)
-		if err == nil {
-			show(text)
+		blocks, err := turnContent(c.prompt(q, t.Seen), opts.attachments, false)
+		if err != nil {
+			return "", thread{}, err
+		}
+		var prompt []string
+		for _, block := range blocks {
+			prompt = append(prompt, block["text"].(string))
+		}
+		text, id, err := p.native(ctx, model, c.Active.Effort, strings.Join(prompt, "\n\n"), t.ID)
+		if err == nil && opts.show != nil {
+			opts.show(text)
 		}
 		return text, thread{ID: id, Seen: len(c.Turns) + 1}, err
 	}
@@ -276,11 +398,20 @@ func (p profile) send(ctx context.Context, c chat, q string, show func(string)) 
 	// Ignore transcript replay from session/load.
 	r.text.Reset()
 	r.toolActivity = false
-	r.show = show
-	req := fields{"sessionId": a.SessionID, "prompt": []fields{{"type": "text", "text": c.prompt(q, t.Seen)}}}
+	r.show = opts.show
+	r.activity = opts.activity
+	r.approve = opts.approve
+	blocks, err := turnContent(c.prompt(q, t.Seen), opts.attachments, r.images)
+	if err != nil {
+		return "", thread{}, err
+	}
+	req := fields{"sessionId": a.SessionID, "prompt": blocks}
 	var result struct{ StopReason string }
 	if err = r.call("session/prompt", req, &result); err != nil {
 		return "", thread{}, usageError(err.Error(), !r.toolActivity && r.text.Len() == 0)
+	}
+	if r.permissionDenied && r.text.Len() == 0 {
+		return "", thread{}, errors.New("the tool action was declined before the agent could reply")
 	}
 	if result.StopReason == "cancelled" {
 		return "", thread{}, context.Canceled

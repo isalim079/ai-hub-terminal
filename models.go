@@ -229,6 +229,23 @@ type configOption struct {
 	Options                    []option
 }
 
+// ACP also permits boolean options. They can accompany model and effort
+// selectors, which use string IDs. Ignore the current value of other types.
+func (c *configOption) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		ID, Category string
+		CurrentValue json.RawMessage
+		Options      []option
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	c.ID, c.Category, c.Options = wire.ID, wire.Category, wire.Options
+	c.CurrentValue = ""
+	_ = json.Unmarshal(wire.CurrentValue, &c.CurrentValue)
+	return nil
+}
+
 func (a acpSession) effort() ([]string, string, string) {
 	for _, setting := range a.ConfigOptions {
 		if setting.Category != "thought_level" && !slices.Contains([]string{"effort", "reasoning_effort", "reasoningEffort", "thought_level", "reasoning-effort", "thinking_level"}, setting.ID) {

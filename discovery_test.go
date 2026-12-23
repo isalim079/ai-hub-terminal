@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -169,7 +170,7 @@ func TestReplyActivityStaysOutsideTranscript(t *testing.T) {
 	var output bytes.Buffer
 	h := &hub{ui: &ui{out: &output}}
 	h.screen = &screen{h: h, width: 90, height: 25, log: []string{"› prompt", ""}}
-	text, _, err := h.waitReply(func(show func(string)) (string, thread, error) {
+	text, _, err := h.waitReply(context.Background(), func(show func(string), _ func(permissionRequest) string, _ func(toolActivity)) (string, thread, error) {
 		time.Sleep(250 * time.Millisecond)
 		show("First ")
 		show("second")

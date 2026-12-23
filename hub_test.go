@@ -155,7 +155,7 @@ func fakeCLI() {
 		result := fields{}
 		switch msg.Method {
 		case "initialize":
-			result["agentCapabilities"] = fields{"loadSession": true}
+			result["agentCapabilities"] = fields{"loadSession": true, "promptCapabilities": fields{"image": behavior == "image-reply"}}
 		case "account/read":
 			result["account"] = fields{"email": "work@example.org"}
 		case "model/list":
@@ -163,6 +163,47 @@ func fakeCLI() {
 			if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "efforts" {
 				result["data"] = []fields{{"model": "one", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []fields{{"reasoningEffort": "low"}, {"reasoningEffort": "high"}}}}
 			}
+		case "thread/start", "thread/resume":
+			if !strings.HasPrefix(behavior, "codex-turn") {
+				os.Exit(2)
+			}
+			result["thread"] = fields{"id": "codex-app-thread"}
+		case "turn/start":
+			input, _ := msg.Params["input"].([]any)
+			present := false
+			for _, raw := range input {
+				block, _ := raw.(map[string]any)
+				if block["type"] == "localImage" {
+					path, _ := block["path"].(string)
+					if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+						present = true
+					}
+				}
+			}
+			if behavior == "codex-turn-image" && !present {
+				os.Exit(3)
+			}
+			enc.Encode(fields{"id": msg.ID, "result": fields{"turn": fields{"id": "turn-1", "status": "inProgress"}}})
+			ev := func(method string, params fields) {
+				params["threadId"], params["turnId"] = "codex-app-thread", "turn-1"
+				enc.Encode(fields{"method": method, "params": params})
+			}
+			if behavior == "codex-turn-approval" {
+				ev("item/started", fields{"item": fields{"id": "action", "type": "commandExecution", "command": "go test ./..."}})
+				enc.Encode(fields{"id": "approval", "method": "item/commandExecution/requestApproval", "params": fields{"threadId": "codex-app-thread", "turnId": "turn-1", "itemId": "action", "command": "go test ./..."}})
+				var reply struct {
+					ID     string
+					Result struct{ Decision string }
+				}
+				if dec.Decode(&reply) != nil || reply.ID != "approval" || reply.Result.Decision != "accept" {
+					os.Exit(4)
+				}
+				ev("item/completed", fields{"item": fields{"id": "action", "type": "commandExecution", "command": "go test ./...", "status": "completed", "aggregatedOutput": "tests passed"}})
+			}
+			ev("item/agentMessage/delta", fields{"delta": "Result "})
+			ev("item/agentMessage/delta", fields{"delta": "ready"})
+			ev("turn/completed", fields{"turn": fields{"id": "turn-1", "status": "completed"}})
+			continue
 		case "session/new", "session/load":
 			if msg.Method == "session/load" {
 				chunk("replayed")
@@ -182,6 +223,60 @@ func fakeCLI() {
 				}
 			}
 		case "session/prompt":
+			if behavior == "image-reply" {
+				parts, _ := msg.Params["prompt"].([]any)
+				for _, part := range parts {
+					block, _ := part.(map[string]any)
+					if block["type"] == "image" && block["mimeType"] == "image/png" && block["data"] != "" {
+						chunk("Image received")
+						break
+					}
+				}
+				break
+			}
+			if behavior == "tool-permission" {
+				enc.Encode(fields{"jsonrpc": "2.0", "id": "permission", "method": "session/request_permission", "params": fields{
+					"toolCall": fields{"title": "Read the input file", "kind": "read", "locations": []fields{{"path": "/example/input.png"}}},
+					"options": []fields{
+						{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"},
+						{"optionId": "all", "kind": "allow_always"},
+					},
+				}})
+				var response struct {
+					ID     string
+					Result struct {
+						Outcome struct{ Outcome, OptionID string }
+					}
+				}
+				if dec.Decode(&response) != nil || response.ID != "permission" {
+					os.Exit(4)
+				}
+				if response.Result.Outcome.OptionID == "yes" && response.Result.Outcome.Outcome == "selected" {
+					chunk("I read the file.")
+				}
+				result["stopReason"] = "end_turn"
+				break
+			}
+			if behavior == "mixed-acp-updates" {
+				update := func(payload fields) {
+					enc.Encode(fields{"method": "session/update", "params": fields{"update": payload}})
+				}
+				update(fields{"sessionUpdate": "tool_call_update", "content": []fields{{
+					"type": "content", "content": fields{"type": "text", "text": "tool output"},
+				}}})
+				update(fields{"sessionUpdate": "config_option_update", "configOptions": []fields{
+					{"id": "flag", "type": "boolean", "currentValue": true},
+					{"id": "effort", "category": "thought_level", "currentValue": "medium", "options": []fields{{"value": "medium"}}},
+				}})
+				update(fields{"sessionUpdate": "agent_thought_chunk", "content": "provider extension"})
+				chunk("First ")
+				update(fields{"sessionUpdate": "agent_message_chunk", "content": []any{
+					fields{"type": "text", "text": "second"}, fields{"type": "text", "text": []string{"unexpected"}},
+					fields{"type": "image"}, fields{"type": "text", "text": " third"},
+				}})
+				result["stopReason"] = "end_turn"
+				break
+			}
 			if strings.HasPrefix(behavior, "copilot-sdk") {
 				chunk(strings.Join(args, " "))
 				break

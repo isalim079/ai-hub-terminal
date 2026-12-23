@@ -1,6 +1,6 @@
 {
   "name": "ai-hub-terminal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Chat with connected coding assistants and switch models in one terminal.",
   "license": "MIT",
   "bin": {

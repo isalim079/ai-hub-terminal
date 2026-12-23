@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -44,6 +45,10 @@ type screen struct {
 	replyStatus   string
 	menu          panel
 	text          string
+	draft         []rune
+	pastes        map[rune][]rune
+	draftTop      int
+	multiline     bool
 	cursor        int
 	placeholder   string
 	art           []string
@@ -87,10 +92,10 @@ func (h *hub) external(run func() error) error {
 	}()
 	return run()
 }
-func (h *hub) waitReply(run func(func(string)) (string, thread, error)) (string, thread, error) {
+func (h *hub) waitReply(ctx context.Context, run func(func(string), func(permissionRequest) string, func(toolActivity)) (string, thread, error)) (string, thread, error) {
 	show := func(chunk string) { h.print("%s", clean(chunk)) }
 	if h.screen == nil {
-		return run(show)
+		return run(show, nil, func(event toolActivity) { h.rememberTool(event) })
 	}
 
 	restore := replySignals()
@@ -104,7 +109,32 @@ func (h *hub) waitReply(run func(func(string)) (string, thread, error)) (string,
 		thread thread
 		err    error
 	}
+	type approvalPrompt struct {
+		request permissionRequest
+		answer  chan string
+	}
+	permissions := make(chan approvalPrompt)
+	ask := func(request permissionRequest) string {
+		prompt := approvalPrompt{request: request, answer: make(chan string, 1)}
+		select {
+		case permissions <- prompt:
+		case <-ctx.Done():
+			return ""
+		}
+		select {
+		case answer := <-prompt.answer:
+			return answer
+		case <-ctx.Done():
+			return ""
+		}
+	}
 	chunks := make(chan string, 32)
+	activities := make(chan toolActivity, 32)
+	var activeTool string
+	handleTool := func(event toolActivity) {
+		event = h.rememberTool(event)
+		activeTool = event.Status + " · " + event.Title
+	}
 	done := make(chan result, 1)
 	start := time.Now()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -115,7 +145,9 @@ func (h *hub) waitReply(run func(func(string)) (string, thread, error)) (string,
 		elapsed := time.Since(start)
 		labels := []string{"Waiting for reply", "Preparing response", "Still working"}
 		status := labels[int(elapsed/(3*time.Second))%len(labels)]
-		if receiving {
+		if activeTool != "" {
+			status = activeTool
+		} else if receiving {
 			status = "Receiving response"
 		} else if elapsed < time.Second {
 			status = "Sending message"
@@ -125,18 +157,35 @@ func (h *hub) waitReply(run func(func(string)) (string, thread, error)) (string,
 	}
 	draw()
 	go func() {
-		text, thread, err := run(func(chunk string) { chunks <- chunk })
+		text, thread, err := run(func(chunk string) { chunks <- chunk }, ask, func(event toolActivity) { activities <- event })
 		done <- result{text, thread, err}
 	}()
 	for {
 		select {
 		case chunk := <-chunks:
+			activeTool = ""
 			if !receiving {
 				receiving = true
 				draw()
 			}
 			show(chunk)
+		case event := <-activities:
+			handleTool(event)
+			draw()
+		case prompt := <-permissions:
+			for len(chunks) > 0 {
+				show(<-chunks)
+			}
+			h.screen.replyStatus = ""
+			restore()
+			answer := h.choosePermission(prompt.request)
+			replySignals()
+			prompt.answer <- answer
+			draw()
 		case reply := <-done:
+			for len(activities) > 0 {
+				handleTool(<-activities)
+			}
 			for len(chunks) > 0 {
 				show(<-chunks)
 			}
@@ -361,7 +410,7 @@ func (s *screen) frame() ([]string, int, int) {
 	rows[1] = indent + quiet + clip(s.h.disk.project, inner)
 	band := h - 5
 	rows[h-2] = s.footer(w)
-	hint := "Enter  send     /model  switch     /history  resume"
+	hint := "Enter  send     Alt+Enter  newline     /  commands"
 	if s.scroll > 0 {
 		hint = "PgDn  newer messages     End  latest"
 	}
@@ -372,25 +421,70 @@ func (s *screen) frame() ([]string, int, int) {
 		hint = "↑ ↓  move    Enter  select    Esc  back"
 	}
 	rows[h-1] = indent + quiet + clip(hint, inner)
+	inputW := s.draftWidth()
+	var attachments string
+	if len(s.h.attachments) > 0 && !s.menu.picker && s.menu.title != "Commands" {
+		var names []string
+		for _, a := range s.h.attachments {
+			names = append(names, "["+a.name+"]")
+		}
+		attachments = strings.Join(names, " ") + "  ·  Ctrl+R remove"
+		if s.status == "" && s.scroll == 0 {
+			rows[h-1] = indent + quiet + clip("Enter  send     Ctrl+O  switch model     Ctrl+R  remove attachment", inner)
+		}
+	}
+	cursorRow, cursorW := 0, 0
+	var input []string
+	if s.multiline && len(s.draft) > 0 {
+		lines := s.draftLines(inputW)
+		cursorRow, cursorW = s.draftPosition(lines, inputW)
+		maxRows := max(1, h-9)
+		if attachments != "" {
+			maxRows = max(1, maxRows-1)
+		}
+		count := min(maxRows, len(lines))
+		s.draftTop = min(s.draftTop, len(lines)-count)
+		if cursorRow < s.draftTop {
+			s.draftTop = cursorRow
+		}
+		if cursorRow >= s.draftTop+count {
+			s.draftTop = cursorRow - count + 1
+		}
+		for _, line := range lines[s.draftTop : s.draftTop+count] {
+			input = append(input, line.text)
+		}
+		cursorRow -= s.draftTop
+	} else {
+		value := []rune(s.text)
+		loc := min(len(value), max(0, s.cursor))
+		start := loc
+		for start > 0 && cursorW+cells(value[start-1]) < inputW {
+			start--
+			cursorW += cells(value[start])
+		}
+		input = []string{clip(string(value[start:]), inputW)}
+	}
+	band -= len(input) - 1
 	rows[band] = field + spaces(w)
-	rows[band+2] = field + spaces(w)
-	inputW := inner - 3
-	value := []rune(s.text)
-	loc := min(len(value), max(0, s.cursor))
-	start := loc
-	cursorW := 0
-	for start > 0 && cursorW+cells(value[start-1]) < inputW {
-		start--
-		cursorW += cells(value[start])
+	rows[band+len(input)+1] = field + spaces(w)
+	for i, line := range input {
+		tone, marker := ink, "  "
+		if i == 0 {
+			marker = "› "
+			if s.draftTop > 0 {
+				marker = "↑ "
+			}
+		}
+		if s.text == "" {
+			tone, line = quiet, clip(s.placeholder, inputW)
+		}
+		rows[band+1+i] = field + indent + blue + marker + tone + line + spaces(w-margin-2-width(line))
 	}
-	show := clip(string(value[start:]), inputW)
-	tone := ink
-	if s.text == "" {
-		tone = quiet
-		show = clip(s.placeholder, inputW)
-	}
-	rows[band+1] = field + indent + blue + "› " + tone + show + spaces(w-margin-2-width(show))
 	bottom := band - 1
+	if attachments != "" {
+		rows[bottom] = indent + iris + clip(attachments, inner)
+		bottom--
+	}
 	m := s.menu
 	if m.picker || m.title == "Commands" {
 		count := min(8, len(m.rows), max(0, bottom-3))
@@ -456,7 +550,7 @@ func (s *screen) frame() ([]string, int, int) {
 	} else if space > 2 && !m.picker && len(m.rows) == 0 {
 		rows[3+space/2] = spaces((w-13)/2) + iris + "◌ ── ◈ ── ◌"
 	}
-	return rows, band + 2, margin + 3 + cursorW
+	return rows, band + 2 + cursorRow, margin + 3 + cursorW
 }
 
 func (s *screen) draw() {

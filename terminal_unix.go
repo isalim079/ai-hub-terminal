@@ -21,7 +21,7 @@ func beginMenu() func() {
 	if err != nil {
 		return nil
 	}
-	if _, err = stty("-echo", "-icanon", "-isig", "min", "1", "time", "0"); err != nil {
+	if _, err = stty("-echo", "-icanon", "-isig", "-icrnl", "min", "1", "time", "0"); err != nil {
 		stty(before)
 		return nil
 	}

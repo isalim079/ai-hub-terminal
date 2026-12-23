@@ -79,6 +79,56 @@ func TestCopilotSessionCatalogAndAuto(t *testing.T) {
 	}
 }
 
+func TestCopilotReplySurvivesMixedUpdates(t *testing.T) {
+	s := sandbox(t, "copilot")
+	t.Setenv("AI_HUB_TEST_BEHAVIOR", "mixed-acp-updates")
+	p := profile{ID: "copilot", Agent: "copilot"}
+	c := chat{Active: target{Profile: p.ID, Model: "auto"}, Project: s.project}
+	var output strings.Builder
+	got, session, err := p.send(context.Background(), c, "review this", func(chunk string) { output.WriteString(chunk) })
+	if err != nil || got != "First second third" || output.String() != got || session.ReportedEffort != "medium" {
+		t.Fatalf("unexpected response %q, session %#v, error %v", got, session, err)
+	}
+}
+
+func TestCopilotPromptsForToolPermission(t *testing.T) {
+	for _, tc := range []struct {
+		keys    string
+		allowed bool
+	}{
+		{"\x1b[B\r", true},
+		{"\r", false},
+	} {
+		s := sandbox(t, "copilot")
+		t.Setenv("AI_HUB_TEST_BEHAVIOR", "tool-permission")
+		var output bytes.Buffer
+		p := profile{ID: "copilot", Agent: "copilot"}
+		h := &hub{
+			ui:   &ui{in: bufio.NewReader(strings.NewReader(tc.keys)), out: &output},
+			disk: s, cfg: settings{Profiles: []profile{p}, Default: target{Profile: p.ID, Model: "auto"}},
+			connected: map[string]bool{p.ID: true},
+		}
+		h.screen = &screen{h: h, width: 90, height: 30}
+		h.fresh()
+		if err := h.reply("read an image"); err != nil {
+			t.Fatal(err)
+		}
+		rendered := output.String()
+		log := strings.Join(h.screen.log, "\n")
+		if !strings.Contains(rendered, "Allow once") || !strings.Contains(rendered, "/example/input.png") ||
+			strings.Contains(log, "/example/input.png") || strings.Contains(rendered, "Allow always") {
+			t.Fatal("expected a one-time prompt with temporary tool details")
+		}
+		if tc.allowed {
+			if len(h.current.Turns) != 1 || h.current.Turns[0].Answer != "I read the file." {
+				t.Fatal("tool approval did not continue the reply")
+			}
+		} else if len(h.current.Turns) != 0 || !strings.Contains(log, "the tool action was declined") {
+			t.Fatal("decline did not produce a specific explanation")
+		}
+	}
+}
+
 func TestAccessMethodsRespectCLI(t *testing.T) {
 	s := sandbox(t, "codex")
 	p := profile{Agent: "codex", ID: "test", Home: s.project}
@@ -169,6 +219,51 @@ func TestComposer(t *testing.T) {
 		}
 	}
 }
+func TestComposerPasteAndNewline(t *testing.T) {
+	long := strings.Repeat("log line\n", 160)
+	for _, tc := range []struct{ keys, want, placeholder string }{
+		{"before\x1b[200~" + long + "\x1b[201~after\r", "before" + long + "after", "[Pasted text"},
+		{"before\x1b[200~" + long + "\x1b[201~\x7fafter\r", "beforeafter", "[Pasted text"},
+		{"\x1b[200~/quit\x1b[201~\r", "//quit", ""},
+		{"\x1b[200~a\r\nb\rc\t\x1b[201~\r", "a\nb\nc\t", ""},
+		{"first\x1b[13;2usecond\x1b\rthird\r", "first\nsecond\nthird", ""},
+		{"abc\x1b[13;2udef\x1b[A!\r", "abc!\ndef", ""},
+	} {
+		var out bytes.Buffer
+		h := &hub{ui: &ui{in: bufio.NewReader(strings.NewReader(tc.keys)), out: &out}}
+		h.screen = &screen{h: h, width: 60, height: 23}
+		if got := h.compose(); got != tc.want || (tc.placeholder != "" && !strings.Contains(out.String(), tc.placeholder)) {
+			t.Fatalf("unexpected draft, got %q, want %q", short(got, 45), short(tc.want, 45))
+		}
+	}
+}
+
+func TestComposerWrapsWithinTerminal(t *testing.T) {
+	h := &hub{ui: &ui{out: io.Discard}}
+	ansi := regexp.MustCompile("\x1b\\[[0-9;]*m")
+	for _, text := range []string{
+		"the first words are visible " + strings.Repeat("directory/", 10) + " final words",
+		strings.Repeat("a long multiline draft 界\n", 40),
+	} {
+		s := &screen{h: h, width: 37, height: 16, text: text, draft: []rune(text), multiline: true}
+		lines := s.draftLines(s.draftWidth())
+		first, _, _ := s.frame()
+		if !strings.Contains(strings.Join(first, "\n"), lines[0].text) || len(lines) < 2 {
+			t.Fatal("the draft did not wrap from its first line")
+		}
+		s.cursor = len(s.draft)
+		rows, y, x := s.frame()
+		if x < 1 || x > s.width || y < 4 || y >= s.height-1 {
+			t.Fatalf("caret out of bounds at %d,%d", x, y)
+		}
+		for _, row := range rows {
+			if width(ansi.ReplaceAllString(row, "")) > s.width {
+				t.Fatalf("row overflow: %q", row)
+			}
+		}
+	}
+}
+
 func TestScreenSizes(t *testing.T) {
 	ansi := regexp.MustCompile("\x1b\\[[0-9;]*m")
 	h := &hub{ui: &ui{out: io.Discard}, cfg: settings{Profiles: []profile{{ID: "one", Agent: "codex", Label: "a-long-account-label"}}}, connected: map[string]bool{"one": true}, current: chat{Active: target{"one", "model", "medium"}}}
