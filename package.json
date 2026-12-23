@@ -23,10 +23,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/isalim079/ai-hub.git"
+    "url": "git+https://github.com/isalim079/ai-hub-terminal.git"
   },
   "bugs": {
-    "url": "https://github.com/isalim079/ai-hub/issues"
+    "url": "https://github.com/isalim079/ai-hub-terminal/issues"
   },
   "preferUnplugged": true
 }

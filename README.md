@@ -1,4 +1,4 @@
-# AI Hub
+# AI Hub Terminal
 
 Start a chat with Codex, ask Claude for a second opinion, then switch back without opening another terminal. AI Hub gives the coding assistants already on your computer a shared chat window.
 
@@ -14,7 +14,7 @@ You need at least one supported CLI on your PATH. It’s easiest to sign in to t
 
 The npm package is named `ai-hub-terminal`. Run it with `ai-hub`. The installer includes native executables for macOS, Windows and Linux on x64 and ARM64. You need [Node.js](https://nodejs.org/) 18 or newer.
 
-**Preview download** — [Download AI Hub 0.1.0-dev](https://raw.githubusercontent.com/isalim079/ai-hub/main/releases/ai-hub-terminal-0.1.0-dev.tgz) · [SHA-256 checksum](https://github.com/isalim079/ai-hub/blob/main/releases/SHA256SUMS)
+**Preview download** — [Download AI Hub 0.1.0-dev](https://raw.githubusercontent.com/isalim079/ai-hub-terminal/main/releases/ai-hub-terminal-0.1.0-dev.tgz) · [SHA-256 checksum](https://github.com/isalim079/ai-hub-terminal/blob/main/releases/SHA256SUMS)
 
 Open a terminal in the download folder. Choose one of the following commands to install the preview globally.
 
@@ -33,15 +33,11 @@ ai-hub --version
 
 ### Build from source
 
-Install [Go 1.23 or newer](https://go.dev/dl/). Open a terminal in the folder containing this README and run the following command.
+Install [Go 1.23 or newer](https://go.dev/dl/) and open the folder containing this README. AI Hub uses only the Go standard library.
 
-```sh
-go install .
-```
+On macOS or Linux, run `go build -trimpath -o bin/ai-hub .`. On Windows, run `go build -trimpath -o bin/ai-hub.exe .`. Add the resulting `bin` folder to your PATH, or copy the executable into a directory already on your PATH.
 
-Go puts the executable in your Go bin directory, usually `~/go/bin` on macOS and Linux or `%USERPROFILE%\go\bin` on Windows. Add that directory to your PATH if your terminal can’t find `ai-hub`. AI Hub uses only the Go standard library.
-
-**From a binary** — If you have a build for your operating system and CPU, put `ai-hub` (or `ai-hub.exe`) in a directory on your PATH. You can skip the Go installation.
+### Start a chat
 
 Now open a project you trust and run:
 
