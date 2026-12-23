@@ -10,29 +10,30 @@ AI Hub is free and [MIT licensed](LICENSE). You still need access to the agents 
 
 You need at least one supported CLI on your PATH. It’s easiest to sign in to that CLI first. You can also sign in to Codex and Claude from AI Hub.
 
-### Try the preview
+### Install the public preview
 
-AI Hub is currently a development preview. The package hasn’t been published to the npm registry. Get the `.tgz` file from the person sharing the preview, or download the **ai-hub-preview** artifact from a successful **Test AI Hub** run under GitHub Actions and unzip it.
+Use [Node.js](https://nodejs.org/) 18 or newer and choose one of the commands below. This preview installs directly from a pinned GitHub commit. It includes native builds for macOS, Windows and Linux on x64 and ARM64. No Go installation is needed.
 
-The archive includes native builds for macOS, Windows and Linux on x64 and ARM64. With [Node.js](https://nodejs.org/) 18 or newer, choose one of the following commands in the folder containing the archive.
-
-**npm** installs the command globally.
+**npm** installs AI Hub globally.
 
 ```sh
-npm install -g ./ai-hub-cli-cli-0.1.0-dev.tgz
+npm install -g https://raw.githubusercontent.com/isalim079/ai-hub/d7fd875950ce83830a017d7571b1283cd2354247/releases/ai-hub-0.1.0-dev.tgz
+ai-hub --version
 ```
 
 **Yarn Classic** also supports a global installation.
 
 ```sh
-yarn global add file:./ai-hub-cli-cli-0.1.0-dev.tgz
+yarn global add https://raw.githubusercontent.com/isalim079/ai-hub/d7fd875950ce83830a017d7571b1283cd2354247/releases/ai-hub-0.1.0-dev.tgz
 ```
 
-**Modern Yarn** can run a one-off preview. Replace the example path with the absolute path to your archive. Run this in the project you want to work on.
+**Modern Yarn** can run AI Hub in your current project for one session.
 
 ```sh
-yarn dlx -p "@ai-hub-cli/cli@file:/absolute/path/ai-hub-cli-cli-0.1.0-dev.tgz" ai-hub
+yarn dlx -p "@ai-hub-cli/cli@https://raw.githubusercontent.com/isalim079/ai-hub/d7fd875950ce83830a017d7571b1283cd2354247/releases/ai-hub-0.1.0-dev.tgz" ai-hub
 ```
+
+To install offline, download the [preview archive](https://raw.githubusercontent.com/isalim079/ai-hub/d7fd875950ce83830a017d7571b1283cd2354247/releases/ai-hub-0.1.0-dev.tgz) and [checksum](releases/SHA256SUMS). From the download folder, run `npm install -g ./ai-hub-0.1.0-dev.tgz`. The npm registry name is still pending.
 
 ### Build from source
 
