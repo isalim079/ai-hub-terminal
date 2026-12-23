@@ -14,13 +14,15 @@ npm view ai-hub-terminal maintainers repository.url
 
 For the first release, a 404 means the registry has no public entry for this exact name. npm can still [reject a name that is too similar to an existing package](https://docs.npmjs.com/package-name-guidelines/), even if a dry run passed. If a different project owns the name, stop and choose another one. If the registry is unreachable, retry from a connected terminal.
 
-## Publish the tested preview
+## Build and publish the release
 
-The preview archive in `releases` contains the launcher, six native executables, package metadata, license and README. Verify its checksum against `releases/SHA256SUMS` before publishing. These commands intentionally put the preview on the `latest` tag for installation by name.
+Run the tests before packing. The archive contains the launcher, six native executables, package metadata, license and README. Publish the same archive you reviewed in the dry run.
 
 ```sh
-npm publish ./releases/ai-hub-terminal-0.1.0-dev.tgz --access public --tag latest --dry-run
-npm publish ./releases/ai-hub-terminal-0.1.0-dev.tgz --access public --tag latest
+npm test
+npm pack --pack-destination releases
+npm publish ./releases/ai-hub-terminal-0.1.0.tgz --access public --tag latest --dry-run
+npm publish ./releases/ai-hub-terminal-0.1.0.tgz --access public --tag latest
 ```
 
 Complete npm’s authentication prompt. Keep tokens, recovery codes and one-time passwords private.
@@ -41,4 +43,4 @@ ai-hub --version
 
 ## Later releases
 
-Use a new version for every release. With Node.js, npm and Go installed, change the version in `package.json`, run `npm test`, then run `npm pack --pack-destination releases`. Update the checksum and release links. Review the new archive before publishing it. The build embeds the npm version in all six executables.
+Use a new version for every release. With Node.js, npm and Go installed, change the version in `package.json`, run `npm test`, then run `npm pack --pack-destination releases`. Use the new archive filename in the publish command. The build embeds the npm version in all six executables.

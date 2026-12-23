@@ -1,0 +1,478 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/signal"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const (
+	reset       = "\x1b[0m"
+	ink         = "\x1b[38;2;230;235;248m"
+	quiet       = "\x1b[38;2;149;159;185m"
+	blue        = "\x1b[38;2;130;192;255m"
+	mint        = "\x1b[38;2;117;218;192m"
+	amber       = "\x1b[38;2;247;203;141m"
+	iris        = "\x1b[38;2;179;165;249m"
+	field       = "\x1b[48;2;46;52;72m"
+	focus       = "\x1b[48;2;142;198;255m\x1b[38;2;16;28;48m"
+	bold        = "\x1b[1m"
+	enterScreen = "\x1b[?1049h\x1b[?2004h\x1b[2J"
+	exitScreen  = "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?2004l\x1b[?1049l"
+)
+
+type row struct{ label, detail string }
+type panel struct {
+	title, query string
+	rows         []row
+	pos          int
+	picker       bool
+}
+type screen struct {
+	h             *hub
+	restore       func()
+	width, height int
+	previous      []string
+	log           []string
+	scroll        int
+	status        string
+	replyStatus   string
+	menu          panel
+	text          string
+	cursor        int
+	placeholder   string
+	art           []string
+	live          func() (string, []row)
+}
+
+func (h *hub) openScreen() bool {
+	restore := beginMenu()
+	if restore == nil {
+		return false
+	}
+	s := &screen{h: h, restore: restore, art: emblem()}
+	s.width, s.height = termSize()
+	h.screen = s
+	io.WriteString(h.out, enterScreen)
+	return true
+}
+func (u *ui) closeScreen() {
+	if u.screen != nil {
+		io.WriteString(u.out, exitScreen)
+		u.screen.restore()
+		u.screen = nil
+	}
+}
+func (h *hub) external(run func() error) error {
+	// The terminal sends Ctrl+C to the entire foreground process group.
+	// Keep the launcher alive while the child handles its own interrupts.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	if h.screen == nil {
+		return run()
+	}
+	old := h.screen
+	h.closeScreen()
+	defer func() {
+		old.restore() // also restore the original mode after a child crashes
+		if h.openScreen() {
+			h.screen.log = old.log
+		}
+	}()
+	return run()
+}
+func (h *hub) waitReply(run func(func(string)) (string, thread, error)) (string, thread, error) {
+	show := func(chunk string) { h.print("%s", clean(chunk)) }
+	if h.screen == nil {
+		return run(show)
+	}
+
+	restore := replySignals()
+	defer restore()
+	defer func() {
+		h.screen.replyStatus = ""
+		h.screen.draw()
+	}()
+	type result struct {
+		text   string
+		thread thread
+		err    error
+	}
+	chunks := make(chan string, 32)
+	done := make(chan result, 1)
+	start := time.Now()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	frames := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+	receiving := false
+	draw := func() {
+		elapsed := time.Since(start)
+		labels := []string{"Waiting for reply", "Preparing response", "Still working"}
+		status := labels[int(elapsed/(3*time.Second))%len(labels)]
+		if receiving {
+			status = "Receiving response"
+		} else if elapsed < time.Second {
+			status = "Sending message"
+		}
+		h.screen.replyStatus = fmt.Sprintf("%c  %s  ·  %s  ·  Ctrl+C to cancel", frames[int(elapsed/(100*time.Millisecond))%len(frames)], status, elapsed.Truncate(time.Second))
+		h.screen.draw()
+	}
+	draw()
+	go func() {
+		text, thread, err := run(func(chunk string) { chunks <- chunk })
+		done <- result{text, thread, err}
+	}()
+	for {
+		select {
+		case chunk := <-chunks:
+			if !receiving {
+				receiving = true
+				draw()
+			}
+			show(chunk)
+		case reply := <-done:
+			for len(chunks) > 0 {
+				show(<-chunks)
+			}
+			return reply.text, reply.thread, reply.err
+		case <-ticker.C:
+			w, height := termSize()
+			if h.screen.width != w || h.screen.height != height {
+				h.screen.width, h.screen.height = w, height
+				h.screen.previous = nil
+			}
+			draw()
+		}
+	}
+}
+func (u *ui) clearLog() {
+	if u.screen != nil {
+		u.screen.log = nil
+		u.screen.scroll = 0
+	}
+}
+func (u *ui) progress(text string) {
+	if u.screen != nil {
+		u.screen.status = text
+		u.screen.draw()
+	} else if text != "" {
+		u.print("%s\n", text)
+	}
+}
+
+func (s *screen) append(text string) {
+	if text == "" {
+		return
+	}
+	parts := strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
+	if n := len(s.log); n != 0 {
+		s.log[n-1] += parts[0]
+		parts = parts[1:]
+	}
+	s.log = append(s.log, parts...)
+	s.scroll = 0
+	s.draw()
+}
+
+func cells(r rune) int {
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || r == 0x200d {
+		return 0
+	}
+	if r >= 0x1100 && (r <= 0x115f || r >= 0x2e80 && r <= 0xa4cf || r >= 0xac00 && r <= 0xd7a3 || r >= 0xf900 && r <= 0xfaff || r >= 0xfe10 && r <= 0xfe6f || r >= 0xff01 && r <= 0xff60 || r >= 0x1f300 && r <= 0x1faff || r >= 0x20000) {
+		return 2
+	}
+	return 1
+}
+func width(s string) int {
+	n := 0
+	for _, r := range s {
+		n += cells(r)
+	}
+	return n
+}
+func clip(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	if width(s) <= w {
+		return s
+	}
+	used := 0
+	for i, r := range s {
+		used += cells(r)
+		if used >= w {
+			return s[:i] + "…"
+		}
+	}
+	return s
+}
+func spaces(n int) string        { return strings.Repeat(" ", max(0, n)) }
+func pad(s string, w int) string { s = clip(s, w); return s + spaces(w-width(s)) }
+
+// Draw the hub as a 72 × 52 dot grid. Six ports orbit a split central diamond.
+func emblem() []string {
+	const w, h = 72, 52
+	var dots [h / 4][w / 2]int
+	marks := [4][2]int{{1, 8}, {2, 16}, {4, 32}, {64, 128}}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dx, dy := (float64(x)-35.5)*0.86, float64(y)-25.5
+			dist := math.Hypot(dx, dy)
+			theta := math.Atan2(dy, dx)
+			sector := math.Remainder(theta, math.Pi/3)
+			u, v := dist*math.Cos(sector), math.Abs(dist*math.Sin(sector))
+			port := math.Hypot(u-21, v)
+			edge := dist * math.Cos(math.Pi/6-math.Abs(sector))
+			ring := edge >= 17.4 && edge <= 19.1
+			spoke := u > 9 && u <= 17 && v < 0.95
+			center := math.Abs(dx) + math.Abs(dy)*0.89
+			dot := port >= 2.05 && port < 4.45 || port > 4.4 && (ring || spoke) || center <= 10.9 && center > 6.4 || center <= 2.6
+			if dot {
+				dots[y/4][x/2] |= marks[y%4][x%2]
+			}
+		}
+	}
+	lines := make([]string, len(dots))
+	for y, line := range dots {
+		var b strings.Builder
+		for _, dot := range line {
+			b.WriteRune(rune(0x2800 + dot))
+		}
+		lines[y] = b.String()
+	}
+	return lines
+}
+
+func (s *screen) transcript(limit, w int) []string {
+	var lines []string
+	for i := len(s.log) - 1; i >= 0 && len(lines) < limit+s.scroll; i-- {
+		raw := s.log[i]
+		if raw == "" && i == len(s.log)-1 {
+			continue
+		}
+		var wrap []string
+		start, used := 0, 0
+		for at, r := range raw {
+			if used+cells(r) > w && used > 0 {
+				wrap = append(wrap, raw[start:at])
+				start = at
+				used = 0
+			}
+			used += cells(r)
+		}
+		wrap = append(wrap, raw[start:])
+		for j := len(wrap) - 1; j >= 0; j-- {
+			lines = append(lines, wrap[j])
+		}
+	}
+	s.scroll = min(s.scroll, max(0, len(lines)-limit))
+	lines = lines[s.scroll:min(len(lines), s.scroll+limit)]
+	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
+		lines[i], lines[j] = lines[j], lines[i]
+	}
+	return lines
+}
+
+func (s *screen) footer(w int) string {
+	h := s.h
+	active := h.current.Active
+	p, ok := h.cfg.find(active.Profile)
+	if !ok {
+		return quiet + clip("  No account selected   /add-account   /model", w)
+	}
+	if !h.connected[p.ID] {
+		if h.remaining > 0 {
+			return quiet + clip("  Checking connected accounts…", w)
+		}
+		return amber + clip("  Sign-in unavailable   /refresh   /add-account", w)
+	}
+	level := active.Effort
+	if level == "" {
+		if t := h.current.Threads[active.Profile]; t.Seen > 0 && t.Seen <= len(h.current.Turns) &&
+			h.current.Turns[t.Seen-1].Target == active && validLevel(t.ReportedEffort) {
+			level = t.ReportedEffort
+		} else if model, ok := h.models[p.ID].find(active.Model); ok && validLevel(model.Default) {
+			level = model.Default + " (default)"
+		} else {
+			level = "provider default"
+		}
+	}
+	effort := "  " + clip(level, max(5, w/3))
+	provider := "  " + providerMark(p.Agent) + " " + p.name() + "   "
+	if width(provider+active.Model+effort) > w {
+		provider = "  " + names[p.Agent] + "  "
+	}
+	if w-width(provider+effort) < 4 {
+		provider = "  " + providerMark(p.Agent) + " "
+	}
+	model := clip(active.Model, w-width(provider+effort))
+	left := provider + model + effort
+	path := clip(h.disk.project, w-width(left)-6)
+	if path != "" {
+		path = "   ·  " + path
+	}
+	return mint + clip(provider, w) + ink + bold + model + reset + amber + clip(effort, w-width(provider+model)) + quiet + path
+}
+
+func providerMark(agent string) string {
+	return map[string]string{"codex": "⌘", "claude": "✳", "agy": "◈", "cursor": "◩", "opencode": "▣", "copilot": "◎"}[agent]
+}
+func (s *screen) frame() ([]string, int, int) {
+	w, h := max(1, s.width), max(1, s.height)
+	rows := make([]string, h)
+	if w < 22 || h < 11 {
+		rows[0] = amber + clip("Enlarge terminal", w)
+		return rows, 1, 1
+	}
+	margin := 2
+	if w < 50 {
+		margin = 1
+	}
+	inner := w - 2*margin
+	indent := spaces(margin)
+	header := " AI Hub Terminal"
+	if w < 45 {
+		header = " AI Hub"
+	}
+	ver := "  v" + version
+	right := fmt.Sprintf("%d connected", len(s.h.profiles("")))
+	if s.h.remaining > 0 {
+		right = fmt.Sprintf("%d connected  ·  scanning…", len(s.h.profiles("")))
+	}
+	if width(header+ver+right)+8 > inner {
+		right = ""
+	}
+	if width(header+ver)+4 > inner {
+		ver = ""
+	}
+	rows[0] = indent + blue + "⠿" + ink + bold + header + reset + quiet + ver + spaces(inner-width(header+ver+right)-1) + mint + right
+	rows[1] = indent + quiet + clip(s.h.disk.project, inner)
+	band := h - 5
+	rows[h-2] = s.footer(w)
+	hint := "Enter  send     /model  switch     /history  resume"
+	if s.scroll > 0 {
+		hint = "PgDn  newer messages     End  latest"
+	}
+	if s.status != "" {
+		hint = s.status
+	}
+	if s.menu.picker || len(s.menu.rows) > 0 {
+		hint = "↑ ↓  move    Enter  select    Esc  back"
+	}
+	rows[h-1] = indent + quiet + clip(hint, inner)
+	rows[band] = field + spaces(w)
+	rows[band+2] = field + spaces(w)
+	inputW := inner - 3
+	value := []rune(s.text)
+	loc := min(len(value), max(0, s.cursor))
+	start := loc
+	cursorW := 0
+	for start > 0 && cursorW+cells(value[start-1]) < inputW {
+		start--
+		cursorW += cells(value[start])
+	}
+	show := clip(string(value[start:]), inputW)
+	tone := ink
+	if s.text == "" {
+		tone = quiet
+		show = clip(s.placeholder, inputW)
+	}
+	rows[band+1] = field + indent + blue + "› " + tone + show + spaces(w-margin-2-width(show))
+	bottom := band - 1
+	m := s.menu
+	if m.picker || m.title == "Commands" {
+		count := min(8, len(m.rows), max(0, bottom-3))
+		first := max(0, min(m.pos-count+1, len(m.rows)-count))
+		for j := 0; j < count; j++ {
+			index := first + j
+			item := m.rows[index]
+			line := pad(item.label, inner-2)
+			if item.detail != "" && inner > 28 {
+				col := min(19, inner/2)
+				if m.picker {
+					col = inner / 2
+				}
+				line = pad(item.label, col) + pad(item.detail, inner-2-col)
+			}
+			if index == m.pos {
+				rows[bottom-count+1+j] = focus + indent + "› " + line + spaces(margin)
+			} else {
+				rows[bottom-count+1+j] = indent + "  " + quiet + line
+			}
+		}
+		bottom -= count
+		if len(m.rows) == 0 && bottom >= 3 {
+			empty := "No matches"
+			if s.live != nil && strings.Contains(m.title, "unavailable") {
+				empty = "No reported models. Try /refresh from chat."
+			}
+			if s.live != nil && strings.Contains(m.title, "scanning") {
+				empty = "Reading available models…"
+			}
+			rows[bottom] = indent + quiet + clip(empty, inner)
+			bottom--
+		}
+		if bottom >= 2 {
+			counter := fmt.Sprintf("  %d/%d", min(m.pos+1, len(m.rows)), len(m.rows))
+			rows[bottom] = indent + blue + bold + clip(m.title, inner-width(counter)) + reset + quiet + counter
+			bottom--
+		}
+	}
+	space := max(0, bottom-3)
+	if len(s.log) > 0 && space > 0 {
+		limit := space
+		if s.replyStatus != "" {
+			limit--
+		}
+		lines := s.transcript(limit, inner)
+		for i, line := range lines {
+			tone := ink
+			if strings.HasPrefix(line, "› ") {
+				tone = blue + bold
+			}
+			rows[3+i] = indent + tone + clip(line, inner)
+		}
+		if s.replyStatus != "" {
+			rows[3+len(lines)] = indent + iris + clip(s.replyStatus, inner)
+		}
+	} else if space >= len(s.art) && w >= 42 && !m.picker && len(m.rows) == 0 {
+		top := 3 + (space-len(s.art))/2
+		for i, line := range s.art {
+			shade := fmt.Sprintf("\x1b[38;2;%d;%d;%dm", 103+i*3, 173-i*3, 215+i*2)
+			rows[top+i] = spaces((w-width(line))/2) + shade + line
+		}
+	} else if space > 2 && !m.picker && len(m.rows) == 0 {
+		rows[3+space/2] = spaces((w-13)/2) + iris + "◌ ── ◈ ── ◌"
+	}
+	return rows, band + 2, margin + 3 + cursorW
+}
+
+func (s *screen) draw() {
+	rows, y, x := s.frame()
+	var b strings.Builder
+	b.WriteString("\x1b[?25l\x1b[?7l")
+	if len(s.previous) != len(rows) {
+		b.WriteString("\x1b[2J")
+	}
+	for i, line := range rows {
+		if len(rows) == len(s.previous) && s.previous[i] == line {
+			continue
+		}
+		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K%s%s", i+1, line, reset)
+	}
+	s.previous = rows
+	fmt.Fprintf(&b, "\x1b[?7h\x1b[%d;%dH\x1b[?25h", y, x)
+	io.WriteString(s.h.out, b.String())
+}

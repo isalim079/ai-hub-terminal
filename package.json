@@ -1,7 +1,7 @@
 {
   "name": "ai-hub-terminal",
-  "version": "0.1.0-dev",
-  "description": "Switch between coding agents, accounts and models in one terminal chat.",
+  "version": "0.1.0",
+  "description": "Chat with connected coding assistants and switch models in one terminal.",
   "license": "MIT",
   "bin": {
     "ai-hub": "npm/ai-hub.cjs"

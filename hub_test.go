@@ -28,6 +28,9 @@ func TestMain(m *testing.M) {
 func fakeCLI() {
 	args := os.Args[1:]
 	switch os.Getenv("AI_HUB_TEST_BEHAVIOR") {
+	case "signed-out":
+		fmt.Println(`{"isAuthenticated":false,"loggedIn":false,"email":"old@example.test"}`)
+		return
 	case "truncated", "failure":
 		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}`)
 		if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "failure" {
@@ -40,17 +43,37 @@ func fakeCLI() {
 		time.Sleep(time.Minute)
 		return
 	}
+	if args[0] == "login" && slices.Contains(args, "--help") {
+		fmt.Println("--device-auth --with-api-key")
+		return
+	}
 	if args[0] == "auth" {
 		if args[1] == "status" {
-			fmt.Println(`{"email":"a@example.com"}`)
+			fmt.Println(`{"loggedIn":true,"email":"a@example.com"}`)
 		}
 		return
 	}
 	if args[0] == "login" {
 		return
 	}
+	if args[0] == "-p" && slices.Contains(args, "--input-format") {
+		if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "efforts" {
+			fmt.Println(`{"type":"control_response","response":{"response":{"models":[{"value":"sonnet","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}}}`)
+			return
+		}
+		fmt.Println(`{"type":"control_response","response":{"response":{"models":[{"value":"sonnet"},{"value":"opus"},{"value":"haiku"},{"value":"fable"}]}}}`)
+		return
+	}
 	if args[0] == "exec" || args[0] == "-p" {
 		prompt, _ := io.ReadAll(os.Stdin)
+		behavior := os.Getenv("AI_HUB_TEST_BEHAVIOR")
+		if args[0] == "exec" && slices.Contains(args, "limited") && (behavior == "quota" || behavior == "quota-after-tool") {
+			if behavior == "quota-after-tool" {
+				fmt.Println(`{"type":"item.completed","item":{"type":"command_execution"}}`)
+			}
+			fmt.Println(`{"type":"turn.failed","error":{"message":"Usage limit reached"}}`)
+			return
+		}
 		label := filepath.Base(os.Getenv("CLAUDE_CONFIG_DIR"))
 		if args[0] == "exec" {
 			label = filepath.Base(os.Getenv("CODEX_HOME"))
@@ -71,6 +94,7 @@ func fakeCLI() {
 		enc.Encode(fields{"method": "session/update", "params": fields{"update": fields{"sessionUpdate": "agent_message_chunk", "content": fields{"type": "text", "text": text}}}})
 	}
 	model := "old"
+	effort := ""
 	for {
 		var msg struct {
 			ID     any
@@ -91,6 +115,9 @@ func fakeCLI() {
 			result["account"] = fields{"email": "work@example.org"}
 		case "model/list":
 			result["data"] = []fields{{"model": "one"}, {"model": "two"}}
+			if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "efforts" {
+				result["data"] = []fields{{"model": "one", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []fields{{"reasoningEffort": "low"}, {"reasoningEffort": "high"}}}}
+			}
 		case "session/new", "session/load":
 			if msg.Method == "session/load" {
 				chunk("replayed")
@@ -98,10 +125,17 @@ func fakeCLI() {
 			result["sessionId"] = "acp-id"
 			result["configOptions"] = []fields{{"id": "engine", "category": "model", "currentValue": "old", "options": []fields{{"value": "new"}}}}
 		case "session/set_config_option":
-			model = msg.Params["value"].(string)
+			if msg.Params["configId"] == "budget" {
+				effort = msg.Params["value"].(string)
+			} else {
+				model = msg.Params["value"].(string)
+				if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "efforts" {
+					result["configOptions"] = []fields{{"id": "budget", "category": "thought_level", "currentValue": "light", "options": []fields{{"value": "light"}, {"value": "deep"}}}}
+				}
+			}
 		case "session/prompt":
 			chunk("reply ")
-			chunk(model)
+			chunk(model + effort)
 		default:
 			os.Exit(2)
 		}
@@ -177,7 +211,7 @@ func TestThreeClaudeProfiles(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(s.project, ".claude"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	h, log := runInput(t, s, "1", "1", "1", "/accounts", "3", "1", "two@example.com", "/accounts", "4", "1", "user3", "/claude", "3", "2", "hello", "/quit")
+	h, log := runInput(t, s, "1", "1", "1", "/add-account", "2", "1", "two@example.com", "/add-account", "2", "1", "user3", "/claude", "3", "2", "hello", "/quit")
 	if len(h.cfg.Profiles) != 3 || !strings.Contains(log, "Claude (user3) · opus") {
 		t.Fatal(log)
 	}
@@ -191,15 +225,15 @@ func TestThreeClaudeProfiles(t *testing.T) {
 	}
 }
 
-func TestHandoffAndCancellation(t *testing.T) {
+func TestAutomaticContextHandoff(t *testing.T) {
 	s := sandbox(t, "codex", "claude")
 	for _, dir := range []string{".claude", ".codex"} {
 		if err := os.Mkdir(filepath.Join(s.project, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h, log := runInput(t, s, "1", "1", "1", "first", "/claude", "1", "2", "blocked", "n", "review", "y", "/codex", "1", "2", "continue", "yes", "/quit")
-	if len(h.current.Turns) != 3 || !strings.Contains(log, "Nothing sent.") {
+	h, log := runInput(t, s, "1", "1", "1", "first", "/claude", "1", "2", "review", "/codex", "1", "2", "continue", "/quit")
+	if len(h.current.Turns) != 3 {
 		t.Fatal(log)
 	}
 	last := h.current.Turns[2].Answer
@@ -212,10 +246,10 @@ func TestACP(t *testing.T) {
 	for _, a := range agents[2:] {
 		p := profile{ID: a, Agent: a}
 		list, _, err := p.catalogue(s.project)
-		if err != nil || !slices.Equal(list, []string{"new"}) {
+		if err != nil || len(list) != 1 || list[0].ID != "new" {
 			t.Fatal(a, list, err)
 		}
-		c := chat{Project: s.project, Active: target{a, "new"}, Threads: map[string]thread{}}
+		c := chat{Project: s.project, Active: target{Profile: a, Model: "new"}, Threads: map[string]thread{}}
 		for i := 0; i < 2; i++ {
 			var streamed string
 			answer, th, err := p.send(context.Background(), c, "hi", func(s string) { streamed += s })
@@ -240,7 +274,7 @@ func TestStorageAndMenu(t *testing.T) {
 	}
 	u := ui{in: bufio.NewReader(strings.NewReader("\x1b[B\nuser3\n\x1b")), out: io.Discard}
 	for _, want := range []int{1, 2, -1} {
-		if got := u.arrows("test", []string{"first", "second", "Claude (user3)"}); got != want {
+		if got := (&screen{h: &hub{ui: &u}, width: 80, height: 24}).selectRow("test", []string{"first", "second", "Claude (user3)"}); got != want {
 			t.Fatalf("got %d want %d", got, want)
 		}
 	}

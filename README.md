@@ -1,100 +1,91 @@
 # AI Hub Terminal
 
-Start a chat with Codex, ask Claude for a second opinion, then switch back without opening another terminal. AI Hub gives the coding assistants already on your computer a shared chat window.
+Run `ai-hub` in your project to chat with the coding assistants you already use. Type `/model` any time to switch accounts, models, or providers. Your conversation stays on screen.
 
-Imagine you used your work account to investigate a bug on Friday. Over the weekend you changed your default to a personal Claude account. On Monday, open the project, type `/history`, and pick Friday’s chat. You’ll see the conversation again, with the work account and model selected.
+For example, ask Codex to explain a change, then choose Antigravity and ask for a second opinion. AI Hub automatically shares recent messages when the selected provider needs them. Use `/new` to start with an empty conversation. Switch back to Codex to resume its thread when supported.
 
-AI Hub is free and [MIT licensed](LICENSE). You still need access to the agents you use. Their subscriptions, usage limits and charges apply.
+AI Hub is free and [MIT licensed](LICENSE). Your providers’ subscriptions, usage limits and charges still apply.
 
-## Get started
+## Try this build
 
-Install [Node.js](https://nodejs.org/) 18 or newer and at least one supported coding assistant. Make sure you can run that assistant in your terminal. The [ai-hub-terminal package on npm](https://www.npmjs.com/package/ai-hub-terminal) includes builds for macOS, Windows and Linux on x64 and ARM64.
+To try this version from source, install [Go 1.23 or newer](https://go.dev/dl/) and build from this folder.
+
+```sh
+go build -trimpath -o bin/ai-hub .
+./bin/ai-hub
+```
+
+On Windows use `go build -trimpath -o bin/ai-hub.exe .` and run `.\bin\ai-hub.exe`. Install at least one supported coding CLI and make sure you can run it from the same terminal.
+
+### Install the published version
+
+With [Node.js](https://nodejs.org/) 18 or later, use npm or Yarn. The package ships native binaries for macOS, Windows and Linux on x64 and ARM64.
 
 ```sh
 npm i -g ai-hub-terminal
 ai-hub --version
-```
-
-Open a project you trust and run the following command.
-
-```sh
 ai-hub
 ```
 
-The first time, choose an agent, an account if prompted, and a model. That choice becomes your default. On later launches, AI Hub opens a fresh chat with that default. Type `/history` to pick up an earlier conversation in the same folder.
+Yarn Classic users can run `yarn global add ai-hub-terminal`. For a single session with modern Yarn, run `yarn dlx -p ai-hub-terminal ai-hub`.
 
-Use **↑** and **↓** to move, type to filter the list, press **Enter** to choose, or press **Esc** to go back. If your terminal doesn’t support interactive menus, enter the number beside an option.
+## Your first session
 
-### Other ways to install
+Open AI Hub in a project you trust. It checks sign-ins in the background. A CLI can be installed and still have no connected account. In that case it stays out of the model list. If there are no confirmed accounts, select **Add account**.
 
-- **Yarn Classic** — Run `yarn global add ai-hub-terminal` and then `ai-hub`.
-- **Modern Yarn** — Run `yarn dlx -p ai-hub-terminal ai-hub` from your project for a single session.
-- **Offline preview** — [Download the 0.1.0-dev archive](https://raw.githubusercontent.com/isalim079/ai-hub-terminal/aff9625e029056c76180826a45e474e72e676f9a/releases/ai-hub-terminal-0.1.0-dev.tgz) and [checksum](https://github.com/isalim079/ai-hub-terminal/blob/aff9625e029056c76180826a45e474e72e676f9a/releases/SHA256SUMS). In the download folder, run `npm install -g ./ai-hub-terminal-0.1.0-dev.tgz`.
-- **From source** — With [Go 1.23 or newer](https://go.dev/dl/), run `go build -trimpath -o bin/ai-hub .` on macOS or Linux, or `go build -trimpath -o bin/ai-hub.exe .` on Windows. Add the resulting `bin` folder to your PATH.
+1. Type part of the model name, provider, email or profile label. Use **↑** and **↓** to highlight a result.
+2. Press **Enter** to select the model. If it reports reasoning options, choose a level in the next menu.
+3. Your first selection becomes the default. Type your message and press **Enter** to send.
 
-## Everyday commands
+Type `/` for commands. Press **Esc** to go back from a picker. While the model works, an animated status appears below your message. Press **Ctrl+C** to cancel.
 
-| Type | What happens |
+If the provider reports a usage limit before replying or running a tool, AI Hub tries the next connected model with confirmed `medium` effort. It checks the current account first, then other connected accounts. A successful fallback becomes the active model for the chat.
+
+## Chat commands
+
+| Command | What it does |
 | --- | --- |
-| `/model` | Switch the agent, account or model for this chat. |
-| `/codex`, `/claude`, `/agy`, `/cursor`, `/copilot`, `/opencode` | Jump straight to an agent’s menu. |
-| `/default` | Make the current selection your default or pick another one. |
-| `/new` | Start a fresh conversation with your default. |
-| `/history` | Find a saved chat from this folder, newest first. |
-| `/accounts` | Add, link, sign in to or rename a Codex or Claude profile. |
-| `/refresh` | Check for newly installed CLIs and clear cached model lists. |
-| `/help` | Show a quick guide. |
-| `/quit` | Close AI Hub. Completed conversations are already saved. |
-
-Changing the default leaves an ongoing chat alone. If the current chat is still empty, the new default takes effect immediately. Press **Ctrl+C** while waiting to cancel a reply. To send a message that starts with a slash, type it twice, as in `//example`.
+| `/model` | Search reported models and switch the active model in this chat. |
+| `/codex`, `/claude`, `/agy`, `/cursor`, `/copilot`, `/opencode` | Filter the list to a single provider. |
+| `/effort` | Change reasoning for your next message, when available. |
+| `/default` | Save the current choice or select a different default. |
+| `/new` | Start a fresh conversation with the saved default. |
+| `/history` | Restore a saved AI Hub conversation in this folder. |
+| `/add-account` | See supported CLIs, sign in or link an existing profile. |
+| `/accounts` | Review connected accounts or rename a Codex or Claude profile. |
+| `/refresh` | Check for newly installed CLIs, changed logins and models. |
+| `/help`, `/quit` | Show the guide or close AI Hub. |
 
 ## Use several accounts
 
-If you have three Claude accounts, open `/accounts` and choose **Add Claude** for each additional account. Choose **Sign in to a new profile** or **Link an existing configuration directory**. Give each one a recognizable email or user ID. The same steps work for Codex.
-
-Your `/claude` menu could look like this:
-
-```text
-  Claude (alex@example.com)
-› Claude (alex@work.example)
-  Claude (client-42)
-  + Add account
-```
-
-There’s no fixed account limit. Each profile has its own ID and configuration directory. Renaming a label keeps your chat links intact. If you’re switching to a different person’s login, add a new profile so older chats stay associated with the original one.
+For each additional Claude or Codex account, use `/add-account`, choose the CLI, and select a sign-in method or an existing configuration folder. Give it a recognizable label. You can search for that label in the model picker. Each profile has a separate ID, so changing the label preserves its links to previous sessions.
 
 AI Hub looks for `~/.codex`, `~/.claude`, folders such as `~/.codex-second` and `~/.claude-work`, and the configured `CODEX_HOME` and `CLAUDE_CONFIG_DIR` paths. Discovered profiles start with a folder label. When you open their model menu, AI Hub uses the email reported by the CLI if available. You can set your own label in `/accounts`.
 
 Sign-in runs through the provider’s CLI. AI Hub sets [CODEX_HOME](https://developers.openai.com/codex/auth) or [CLAUDE_CONFIG_DIR](https://code.claude.com/docs/en/env-vars) for the selected process and clears common API key overrides for that CLI. Your shell’s environment stays unchanged. Labels are for display. An external login change, shared credential store or managed provider configuration can change the identity behind a profile.
 
-## What happens when you switch?
+## Where the models come from
 
-AI Hub saves each completed exchange in the current project’s history. A chat remembers its selected account and model string, plus native session IDs where available. The next message resumes the agent’s own session when supported. If the agent doesn’t support resuming, AI Hub provides recent conversation text in a fresh session.
+AI Hub has adapters for six CLIs. It ships no model catalog or reasoning presets. It asks each connected CLI for its choices. The CLI may contact its provider and some may create an empty session to report capabilities. A sign-in check cannot guarantee access to every model. If a CLI cannot report its available models, AI Hub shows that the list is unavailable.
 
-When you switch to a different agent or account, AI Hub asks before sending conversation text with your next message. Choose **N** to send nothing. To start separately, use `/new` and then `/model` before typing your request.
-
-A handoff can include up to 12,000 characters of recent questions and replies. It can miss earlier details. Files on disk stay in the same project. An agent’s private state, individual tool outputs and approvals don’t transfer. Reopening a chat doesn’t roll back changes to your files.
-
-## Agent support
-
-This is an early build. CLI versions and account permissions affect which models and actions are available.
-
-| Agent | How AI Hub connects |
+| CLI | Model discovery |
 | --- | --- |
-| Codex | [App Server](https://developers.openai.com/codex/app-server/) for models and account details, then `codex exec` for messages. |
-| Claude Code | [Claude CLI](https://code.claude.com/docs/en/cli-reference) in print mode. Choose a model alias or enter a full model ID. |
-| Antigravity | `agy acp` |
-| Cursor | `cursor-agent acp` or `agent acp` |
-| GitHub Copilot | [copilot --acp](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) |
-| OpenCode | `opencode acp` |
+| Codex | Uses [App Server](https://developers.openai.com/codex/app-server/) for account, model and effort information. If unavailable, visible entries in that profile’s local model cache are marked **cached**. |
+| Claude Code | Reads model options from the [Claude CLI](https://code.claude.com/docs/en/cli-reference) initialization response. |
+| Antigravity | Checks `agy login --status` and reads model options from `agy acp`. |
+| Cursor | Checks `cursor-agent` or `agent` status and reads its ACP options. |
+| GitHub Copilot | Uses [Copilot ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) to check session availability and read models. |
+| OpenCode | Checks its authentication list and uses ACP model choices. |
 
-The last four use the [Agent Client Protocol](https://agentclientprotocol.com/) and their CLI’s current login. AI Hub reads the model choices the agent reports. You can also enter an ID manually. A provider can change what an alias like `sonnet` points to. Use a versioned model ID when a specific version matters.
+[Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/session-config-options) options can change when the model changes. AI Hub checks options for the selected model when necessary. When the provider reports no reasoning levels, it uses the provider’s settings. Changing the active model leaves your saved default in place.
 
-ACP replies stream as they arrive. Codex and Claude replies appear when the CLI finishes. AI Hub declines interactive ACP permission requests in this build. Actions already allowed by an agent’s configuration can still run. Use trusted project folders.
+## History and local data
 
-## Local data and troubleshooting
+Opening AI Hub or typing `/new` starts an empty chat with your default model. To continue a saved chat with its previous model and reasoning level, choose it from `/history` in the same project.
 
-Settings and chat text are stored locally in plain JSON. Treat these files as private. New profiles created through AI Hub also live under this directory and may contain provider-managed credentials.
+AI Hub stores its own conversation and tracks each account’s session ID. Providers that support resuming can pick up their original thread. When switching accounts, AI Hub automatically passes along recent chat text that the destination has yet to see. The shared text is capped at 12,000 characters. Tool state and provider-specific context stay with their respective sessions. Chats started directly inside a provider’s interface remain in that provider’s history.
+
+Settings, completed turns and profile labels are stored locally as JSON. New profiles created through AI Hub may include credentials managed by the provider.
 
 | System | Default AI Hub folder |
 | --- | --- |
@@ -106,8 +97,8 @@ Set `AI_HUB_HOME` to use a different folder. External profiles stay where you li
 
 - **An agent is missing.** Make sure its command works in the same terminal, then run `/refresh`.
 - **A model is missing.** Try `/refresh`, then reopen the model menu. Check your CLI login and account access.
-- **History looks empty.** Open AI Hub in the same folder where you started the chat. History is grouped by the project’s full path and only includes AI Hub conversations.
-- **An old session won’t resume.** Check that the same account is signed in and the original model is still available. You can still read the saved transcript. If the provider deleted its session, start a new chat and copy the relevant details.
+- **History looks empty.** Open AI Hub in the same folder where you started the chat. Check the selected account and the assistant’s own history settings.
+- **An old session won’t resume.** Check that the same account is signed in and the original model is still available. If the provider deleted its session, start a new chat and copy the relevant details.
 
 ## Help review the preview
 

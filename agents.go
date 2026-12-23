@@ -115,21 +115,6 @@ func (p profile) command(ctx context.Context, args ...string) (*exec.Cmd, error)
 	return cmd, nil
 }
 
-func (p profile) login() error {
-	args := []string{"login"}
-	if p.Agent == "claude" {
-		args = []string{"auth", "login"}
-	}
-	cmd, err := p.command(context.Background(), args...)
-	if err != nil {
-		return err
-	}
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
-}
-
 // A native thread has already seen some turns. Include only the missing ones,
 // bounded by size, when switching to another account or a fresh CLI session.
 func (c chat) prompt(q string, seen int) string {
@@ -151,14 +136,23 @@ func (c chat) prompt(q string, seen int) string {
 	return "Previous chat for context only (possibly truncated):\n" + string(recent) + "\nCurrent user request:\n" + q
 }
 
-func (p profile) native(ctx context.Context, model, prompt, id string) (string, string, error) {
+func (p profile) native(ctx context.Context, model, effort, prompt, id string) (string, string, error) {
+	if effort != "" && !validLevel(effort) {
+		return "", "", errors.New("invalid reasoning level")
+	}
 	args := []string{"-p", "--output-format", "json", "--model", model}
+	if effort != "" {
+		args = append(args, "--effort", effort)
+	}
 	if p.Agent == "codex" {
 		args = []string{"exec"}
 		if id != "" {
 			args = append(args, "resume")
 		}
 		args = append(args, "--json", "--skip-git-repo-check", "--model", model)
+		if effort != "" {
+			args = append(args, "-c", `model_reasoning_effort="`+effort+`"`)
+		}
 		if id != "" {
 			args = append(args, id)
 		}
@@ -179,10 +173,12 @@ func (p profile) native(ctx context.Context, model, prompt, id string) (string, 
 	}
 	var answer []string
 	var problem string
+	acted := false
 	dec := json.NewDecoder(bytes.NewReader(b))
 	for {
 		var ev struct {
 			Type, Result, Message string
+			NumTurns              *int   `json:"num_turns"`
 			IsError               bool   `json:"is_error"`
 			ThreadID              string `json:"thread_id"`
 			SessionID             string `json:"session_id"`
@@ -195,6 +191,9 @@ func (p profile) native(ctx context.Context, model, prompt, id string) (string, 
 			}
 			return "", "", fmt.Errorf("invalid reply from %s: %w", names[p.Agent], err)
 		}
+		if strings.HasPrefix(ev.Type, "item.") && ev.Item.Type != "" && ev.Item.Type != "reasoning" {
+			acted = true
+		}
 		switch ev.Type {
 		case "thread.started":
 			id = ev.ThreadID
@@ -206,6 +205,7 @@ func (p profile) native(ctx context.Context, model, prompt, id string) (string, 
 			id = ev.SessionID
 			if ev.IsError {
 				problem = ev.Result
+				acted = acted || ev.NumTurns == nil || *ev.NumTurns != 0
 			} else {
 				answer = append(answer, ev.Result)
 			}
@@ -216,7 +216,7 @@ func (p profile) native(ctx context.Context, model, prompt, id string) (string, 
 			if problem == "" {
 				problem = "the agent reported a failed turn"
 			}
-			return "", "", errors.New(problem)
+			return "", "", usageError(problem, !acted && len(answer) == 0)
 		}
 	}
 	text := strings.TrimSpace(strings.Join(answer, "\n"))
@@ -227,7 +227,7 @@ func (p profile) native(ctx context.Context, model, prompt, id string) (string, 
 		if problem == "" {
 			problem = "no reply received. Check the model, login and CLI version"
 		}
-		return "", "", errors.New(problem)
+		return "", "", usageError(problem, !acted && len(answer) == 0)
 	}
 	return text, id, nil
 }

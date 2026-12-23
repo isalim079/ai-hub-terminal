@@ -18,7 +18,7 @@ type profile struct {
 	ID, Agent, Label, Home string
 	AutoLabel              bool
 }
-type target struct{ Profile, Model string }
+type target struct{ Profile, Model, Effort string }
 type settings struct {
 	Profiles []profile
 	Default  target
@@ -28,8 +28,9 @@ type turn struct {
 	Question, Answer string
 }
 type thread struct {
-	ID   string
-	Seen int
+	ID             string
+	Seen           int
+	ReportedEffort string `json:",omitempty"`
 }
 type chat struct {
 	ID      string
@@ -219,11 +220,18 @@ func (cfg settings) find(id string) (profile, bool) {
 	return profile{}, false
 }
 func (cfg settings) describe(t target) string {
+	if t.Profile == "" {
+		return "Choose /model or /add-account"
+	}
 	p, ok := cfg.find(t.Profile)
 	if !ok {
 		return "Missing account · " + t.Model
 	}
-	return p.name() + " · " + t.Model
+	label := p.name() + " · " + t.Model
+	if t.Effort != "" {
+		label += "  " + t.Effort
+	}
+	return label
 }
 func (p profile) name() string {
 	name := names[p.Agent]

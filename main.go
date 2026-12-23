@@ -2,35 +2,46 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 )
 
-var version = "0.1.0-dev"
+var version = "0.1.0"
 
 const help = `
-  /model      Switch the agent, account or model in this chat
+  Enter       Send a message in the current chat
+  /model      Switch models within the current chat
   /default    Choose what new chats start with
   /new        Start a clean chat using the default
-  /history    Find a saved chat in this folder
-  /accounts   Add, link, sign in to or rename a Codex or Claude account
+  /history    Restore an AI Hub chat in this folder
+  /add-account   Sign in through a provider or link a profile
+  /accounts   View connected accounts and change labels
+  /effort     Change reasoning effort for the current model
   /refresh    Check installed agents and clear the model cache
   /help       Show this guide
   /quit       Exit AI Hub
 
   Jump straight to /codex, /claude, /agy, /cursor, /copilot or /opencode.
-  Start a message with // to send a literal slash. Ctrl+C cancels a reply.
+  Switch between providers while keeping your AI Hub conversation.
 `
 
 type hub struct {
 	*ui
-	disk    store
-	cfg     settings
-	current chat
-	models  map[string][]string
+	disk        store
+	cfg         settings
+	current     chat
+	models      map[string]catalogue
+	connected   map[string]bool
+	pending     chan connection
+	remaining   int
+	cancelScan  context.CancelFunc
+	scanContext context.Context
+	slots       chan struct{}
+	fetching    map[string]chan connection
+	changed     chan struct{}
 }
 
 func main() {
@@ -56,18 +67,6 @@ func main() {
 	}
 }
 
-func (h *hub) refresh() error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	h.models = make(map[string][]string)
-	if h.cfg.discover(home) {
-		return h.disk.save(h.cfg)
-	}
-	return nil
-}
-
 func (h *hub) run() error {
 	cfg, err := h.disk.load()
 	if err != nil {
@@ -77,26 +76,52 @@ func (h *hub) run() error {
 	if err := h.refresh(); err != nil {
 		return err
 	}
-	h.print("\n  AI Hub   /   %s\n", clean(h.disk.project))
-	if h.cfg.Default.Profile == "" {
-		h.print("\n  Welcome! Choose a default for new chats. You can change it with /default.\n")
-		if len(h.cfg.Profiles) == 0 {
-			h.print("  Install and sign in to Codex, Claude, Antigravity, Cursor, Copilot or OpenCode, then restart ai-hub.\n")
-			return nil
+	defer func() { h.cancelScan() }()
+	h.fresh()
+	if h.interactive {
+		h.openScreen()
+	}
+	if h.screen != nil {
+		defer h.closeScreen()
+		if h.current.Active.Profile == "" || h.current.Active.Model == "" {
+			if t, ok := h.pickChatModel("", "", true); ok {
+				h.cfg.Default = t
+				if err := h.disk.save(h.cfg); err != nil {
+					return err
+				}
+				h.fresh()
+			}
 		}
-		chosen, ok := h.selectModel("")
-		if !ok {
-			return nil
-		}
-		h.cfg.Default = chosen
-		if err := h.disk.save(h.cfg); err != nil {
-			return err
+	} else {
+		h.print("\n  AI Hub   /   %s\n", clean(h.disk.project))
+	}
+	if h.screen == nil && h.cfg.Default.Profile == "" {
+		h.print("Checking sign-ins…\n")
+		h.collect(true)
+		h.clearLog()
+		if len(h.profiles("")) == 0 {
+			h.print("No confirmed sign-ins. Use /add-account to connect, or /refresh to check again.\n")
+			if !h.done {
+				h.connect()
+			}
+		} else {
+			h.print("Choose the default for new chats. Change it with /default.\n")
+			if chosen, ok := h.selectModel(""); ok {
+				h.cfg.Default = chosen
+				if err := h.disk.save(h.cfg); err != nil {
+					return err
+				}
+				h.fresh()
+				h.clearLog()
+			}
 		}
 	}
-	h.fresh()
-	h.print("  /model   /default   /history   /accounts   /help\n")
+	if h.screen == nil {
+		h.print("  /model   /default   /history   /add-account   /help\n")
+	}
 	for !h.done {
-		message := h.ask("\n" + clean(h.cfg.describe(h.current.Active)) + "  › ")
+		h.collect(false)
+		message := h.compose()
 		if message == "" {
 			continue
 		}
@@ -129,20 +154,42 @@ func (h *hub) command(command string) error {
 		if err := h.refresh(); err != nil {
 			return err
 		}
-		h.print("Agent list refreshed. Use /model to fetch models.\n")
+		h.print("Checking accounts and models. Use /model to see results as they arrive.\n")
 	case "/new":
 		h.fresh()
+		h.clearLog()
+	case "/add-account":
+		h.connect()
+	case "/effort":
+		t := h.current.Active
+		h.waitAccount(t.Profile)
+		p, ok := h.cfg.find(t.Profile)
+		if !ok || !h.connected[p.ID] {
+			h.print("Choose a connected account with /model.\n")
+			return nil
+		}
+		model, _ := h.lookup(p).find(t.Model)
+		chosen, ok := h.chooseEffort(p, model, true)
+		if ok {
+			h.current.Active = chosen
+			return h.saveChat()
+		}
 	case "/history", "/resume":
 		h.history()
 	case "/account", "/accounts":
 		return h.accounts()
 	case "/default":
-		i := h.pick("Default for new chats", []string{"Use " + h.cfg.describe(h.current.Active), "Choose another model"})
+		h.waitAccount(h.current.Active.Profile)
+		rows := []string{"Choose another model"}
+		if h.connected[h.current.Active.Profile] {
+			rows = append([]string{"Use " + h.cfg.describe(h.current.Active)}, rows...)
+		}
+		i := h.pick("Default for new chats", rows)
 		if i < 0 {
 			return nil
 		}
 		t := h.current.Active
-		if i == 1 {
+		if i == len(rows)-1 {
 			var ok bool
 			if t, ok = h.selectModel(""); !ok {
 				return nil
@@ -155,7 +202,11 @@ func (h *hub) command(command string) error {
 		if len(h.current.Turns) == 0 {
 			h.fresh()
 		}
-		h.print("New chats will open with %s.\n", clean(h.cfg.describe(t)))
+		if h.screen != nil {
+			h.print("Default model saved.\n")
+		} else {
+			h.print("New chats will open with %s.\n", clean(h.cfg.describe(t)))
+		}
 	default:
 		key := strings.TrimPrefix(command, "/")
 		if key == "model" {
@@ -167,6 +218,15 @@ func (h *hub) command(command string) error {
 		t, ok := h.selectModel(key)
 		if ok {
 			h.current.Active = t
+			if h.cfg.Default.Profile == "" {
+				h.cfg.Default = t
+				if err := h.disk.save(h.cfg); err != nil {
+					return err
+				}
+			}
+			if h.screen == nil {
+				h.print("Model  ·  %s\n", clean(h.cfg.describe(t)))
+			}
 			return h.saveChat()
 		}
 	}
@@ -195,17 +255,39 @@ func (h *hub) history() {
 		h.print("Could not open chat: %s\n", clean(err.Error()))
 		return
 	}
+	h.showChat(c)
+}
+
+func (h *hub) showChat(c chat) {
+	h.clearLog()
 	h.current = c
-	for _, t := range h.current.Turns {
+	if h.screen != nil {
+		var transcript strings.Builder
+		for _, t := range c.Turns {
+			fmt.Fprintf(&transcript, "\n› %s\n\n%s\n", t.Question, t.Answer)
+		}
+		h.print("%s", transcript.String())
+		return
+	}
+	for _, t := range c.Turns {
 		h.print("\nYou  › %s\n%s\n%s\n", clean(t.Question), clean(h.cfg.describe(t.Target)), clean(t.Answer))
 	}
 }
 
 func (h *hub) reply(q string) error {
 	c := &h.current
+	if c.Active.Profile == "" || c.Active.Model == "" {
+		h.print("Use /add-account to connect, then /model to choose a model.\n")
+		return nil
+	}
+	h.waitAccount(c.Active.Profile)
 	p, ok := h.cfg.find(c.Active.Profile)
 	if !ok {
 		h.print("Saved account is missing. Choose another with /model.\n")
+		return nil
+	}
+	if !h.connected[p.ID] {
+		h.print("Sign-in unconfirmed for %s. Use /refresh or /add-account. Nothing sent.\n", p.name())
 		return nil
 	}
 	if _, err := binary(p.Agent); err != nil {
@@ -218,15 +300,39 @@ func (h *hub) reply(q string) error {
 			return nil
 		}
 	}
-	if n := len(c.Turns); n > 0 && c.Turns[n-1].Target.Profile != p.ID {
-		if !h.confirm("Share recent chat text with " + clean(p.name()) + "? Use /new to start separately.") {
-			h.print("Nothing sent.\n")
-			return nil
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	if h.screen != nil {
+		h.print("\n› %s\n\n", q)
+	} else {
+		h.print("\n%s  ·  waiting for reply…\n", clean(h.cfg.describe(c.Active)))
+	}
+	send := func(account profile, selected target) (string, thread, error) {
+		request := *c
+		request.Active = selected
+		return h.waitReply(func(show func(string)) (string, thread, error) {
+			return account.send(ctx, request, q, show)
+		})
+	}
+	active := c.Active
+	text, t, err := send(p, active)
+	if errors.Is(err, errUsageLimit) && ctx.Err() == nil {
+		h.collect(false)
+		for _, next := range h.mediumAlternatives(active) {
+			if ctx.Err() != nil {
+				break
+			}
+			account, _ := h.cfg.find(next.Profile)
+			h.print("Usage limit reached. Trying %s · %s · medium.\n\n", clean(names[account.Agent]), clean(next.Model))
+			text, t, err = send(account, next)
+			if !errors.Is(err, errUsageLimit) {
+				if err == nil {
+					c.Active = next
+				}
+				break
+			}
 		}
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	h.print("\n%s  ·  waiting for reply…\n", clean(p.name()))
-	text, t, err := p.send(ctx, *c, q, func(chunk string) { h.print("%s", clean(chunk)) })
 	stopped := ctx.Err() != nil || err == context.Canceled
 	cancel()
 	h.print("\n")
@@ -236,9 +342,13 @@ func (h *hub) reply(q string) error {
 	}
 	if err != nil {
 		h.print("Unable to continue: %s\n", clean(err.Error()))
+		if errors.Is(err, errUsageLimit) {
+			h.print("No available fallback with confirmed medium effort. Use /model to choose another model.\n")
+		}
 		return nil
 	}
 	c.Turns = append(c.Turns, turn{c.Active, q, text})
+	t.Seen = len(c.Turns)
 	c.Threads[p.ID] = t
 	return h.saveChat()
 }
@@ -252,125 +362,6 @@ func (h *hub) saveChat() error {
 		h.print("Another copy of this chat changed. Saved your version separately in /history.\n")
 	}
 	return nil
-}
-
-func (h *hub) selectModel(agent string) (target, bool) {
-	for !h.done {
-		selected := agent
-		if selected == "" {
-			selected = h.chooseAgent()
-			if selected == "" {
-				break
-			}
-		}
-		if _, err := binary(selected); err != nil {
-			h.print("%s\n", err)
-			break
-		}
-		if len(h.cfg.profileList(selected)) == 0 {
-			h.print("Run /refresh to discover this agent.\n")
-			break
-		}
-		for !h.done {
-			p, ok := h.chooseAccount(selected)
-			if !ok {
-				break
-			}
-			if t, ok := h.chooseModel(p); ok {
-				return t, true
-			}
-			if homeVar[selected] == "" {
-				break
-			}
-		}
-		if agent != "" {
-			break
-		}
-	}
-	return target{}, false
-}
-func (h *hub) chooseAgent() string {
-	var available, rows []string
-	for _, key := range agents {
-		if _, err := binary(key); err == nil && len(h.cfg.profileList(key)) > 0 {
-			available = append(available, key)
-			rows = append(rows, names[key])
-		}
-	}
-	if len(rows) == 0 {
-		h.print("No supported CLI found. Check PATH and use /refresh.\n")
-		return ""
-	}
-	i := h.pick("Choose an agent", rows)
-	if i < 0 {
-		return ""
-	}
-	return available[i]
-}
-func (h *hub) chooseAccount(agent string) (profile, bool) {
-	profiles := h.cfg.profileList(agent)
-	p := profiles[0]
-	if homeVar[agent] != "" {
-		var rows []string
-		for _, item := range profiles {
-			rows = append(rows, item.name())
-		}
-		rows = append(rows, "+ Add account")
-		i := h.pick("Choose an account", rows)
-		if i < 0 {
-			return profile{}, false
-		}
-		if i == len(profiles) {
-			var ok bool
-			if p, ok = h.addAccount(agent); !ok {
-				return profile{}, false
-			}
-		} else {
-			p = profiles[i]
-		}
-	}
-	return p, true
-}
-func (h *hub) chooseModel(p profile) (target, bool) {
-	agent := p.Agent
-	list, cached := h.models[p.ID]
-	if !cached {
-		h.print("Looking up models for %s…\n", clean(p.name()))
-		var email string
-		var err error
-		list, email, err = p.catalogue(h.disk.project)
-		if err != nil {
-			h.print("Model list unavailable. %s\n", clean(err.Error()))
-		}
-		if email != "" && p.AutoLabel && email != p.Label {
-			updated := p
-			updated.Label = email
-			if h.replace(updated) == nil {
-				p = updated
-			}
-		}
-		if len(list) > 0 {
-			h.models[p.ID] = list
-		}
-	}
-	label := p.name()
-	if agent == "claude" {
-		label += " · aliases"
-	}
-	rows := append([]string{}, list...)
-	rows = append(rows, "Enter a model ID…")
-	i := h.pick(label, rows)
-	if i < 0 {
-		return target{}, false
-	}
-	model := rows[i]
-	if i == len(list) {
-		model = h.ask("Model ID > ")
-	}
-	if model == "" || strings.HasPrefix(model, "-") {
-		return target{}, false
-	}
-	return target{p.ID, model}, true
 }
 
 func (h *hub) replace(p profile) error {
@@ -393,100 +384,5 @@ func (h *hub) replace(p profile) error {
 		return err
 	}
 	h.cfg = cfg
-	delete(h.models, p.ID)
-	return nil
-}
-func (h *hub) addAccount(agent string) (profile, bool) {
-	i := h.pick("Add "+names[agent], []string{"Sign in to a new profile", "Link an existing configuration directory"})
-	if i < 0 {
-		return profile{}, false
-	}
-	p := profile{Agent: agent, ID: uniqueID(), Label: h.ask("Email or user ID > ")}
-	if p.Label == "" {
-		return profile{}, false
-	}
-	p.Home = filepath.Join(h.disk.root, "profiles", agent, p.ID)
-	if i == 1 {
-		dir := h.ask("Configuration folder > ")
-		if dir == "" {
-			return profile{}, false
-		}
-		if strings.HasPrefix(dir, "~/") {
-			home, _ := os.UserHomeDir()
-			dir = filepath.Join(home, dir[2:])
-		}
-		path, err := filepath.Abs(dir)
-		if st, e := os.Stat(path); err != nil || e != nil || !st.IsDir() {
-			h.print("Folder not found.\n")
-			return profile{}, false
-		}
-		p.Home = path
-	}
-	if err := h.cfg.validate(p); err != nil {
-		h.print("%s\n", clean(err.Error()))
-		return profile{}, false
-	}
-	if i == 0 {
-		if err := os.MkdirAll(p.Home, 0700); err != nil {
-			h.print("%s\n", clean(err.Error()))
-			return profile{}, false
-		}
-		if err := p.login(); err != nil {
-			h.print("Login failed: %s\n", clean(err.Error()))
-			return profile{}, false
-		}
-	}
-	if err := h.replace(p); err != nil {
-		h.print("Could not save account: %s\n", clean(err.Error()))
-		return profile{}, false
-	}
-	h.print("Added %s. Choose it with /%s.\n", clean(p.name()), agent)
-	return p, true
-}
-func (h *hub) accounts() error {
-	var rows []string
-	var ps []profile
-	for _, p := range h.cfg.Profiles {
-		if homeVar[p.Agent] != "" {
-			rows = append(rows, p.name())
-			ps = append(ps, p)
-		}
-	}
-	rows = append(rows, "+ Add Codex", "+ Add Claude")
-	i := h.pick("Accounts", rows)
-	if i < 0 {
-		return nil
-	}
-	if i >= len(ps) {
-		agent := []string{"codex", "claude"}[i-len(ps)]
-		if _, err := binary(agent); err != nil {
-			h.print("%s\n", err)
-			return nil
-		}
-		h.addAccount(agent)
-		return nil
-	}
-	p := ps[i]
-	h.print("%s\n", clean(p.Home))
-	switch h.pick(p.name(), []string{"Change email or user ID", "Sign in to this profile"}) {
-	case 0:
-		p.AutoLabel = false
-		p.Label = h.ask("New email or user ID > ")
-		if p.Label != "" {
-			if err := h.replace(p); err != nil {
-				h.print("%s\n", clean(err.Error()))
-			}
-		}
-	case 1:
-		if h.confirm("This can replace the login used for existing chats. Continue?") {
-			if err := os.MkdirAll(p.Home, 0700); err != nil {
-				return err
-			}
-			if err := p.login(); err != nil {
-				h.print("Login failed: %s\n", clean(err.Error()))
-			}
-			delete(h.models, p.ID)
-		}
-	}
 	return nil
 }

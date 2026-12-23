@@ -8,19 +8,20 @@ import (
 	"io"
 	"os/exec"
 	"strings"
-	"time"
 )
 
 type fields = map[string]any
 type rpc struct {
-	cmd   *exec.Cmd
-	input io.WriteCloser
-	stop  func() bool
-	enc   *json.Encoder
-	dec   *json.Decoder
-	seq   int
-	text  strings.Builder
-	show  func(string)
+	cmd          *exec.Cmd
+	input        io.WriteCloser
+	stop         func() bool
+	enc          *json.Encoder
+	dec          *json.Decoder
+	seq          int
+	options      []configOption
+	text         strings.Builder
+	show         func(string)
+	toolActivity bool
 }
 
 func startRPC(ctx context.Context, p profile) (*rpc, error) {
@@ -75,6 +76,7 @@ func (r *rpc) call(method string, params fields, dst any) error {
 			Params struct {
 				Update struct {
 					SessionUpdate string
+					ConfigOptions []configOption
 					Content       struct{ Type, Text string }
 				}
 			}
@@ -99,6 +101,12 @@ func (r *rpc) call(method string, params fields, dst any) error {
 				}
 			}
 			u := ev.Params.Update
+			if ev.Method == "session/request_permission" || strings.HasPrefix(u.SessionUpdate, "tool_call") {
+				r.toolActivity = true
+			}
+			if u.SessionUpdate == "config_option_update" {
+				r.options = u.ConfigOptions
+			}
 			if ev.Method == "session/update" && u.SessionUpdate == "agent_message_chunk" && u.Content.Type == "text" {
 				r.text.WriteString(u.Content.Text)
 				if r.show != nil {
@@ -120,65 +128,45 @@ func (r *rpc) call(method string, params fields, dst any) error {
 	}
 }
 
-func (p profile) codexInfo(ctx context.Context) ([]string, string, error) {
-	r, err := startRPC(ctx, p)
-	if err != nil {
-		return nil, "", err
-	}
-	defer r.close()
-	if err = r.call("initialize", fields{"clientInfo": fields{"name": "ai_hub", "version": "0.1.0"}}, nil); err != nil {
-		return nil, "", err
-	}
-	if err = r.enc.Encode(fields{"method": "initialized"}); err != nil {
-		return nil, "", err
-	}
-	var acct struct{ Account struct{ Email string } }
-	_ = r.call("account/read", fields{"refreshToken": false}, &acct)
-	var list []string
-	var cursor string
-	for {
-		var page struct {
-			Data       []struct{ Model, ID string }
-			NextCursor string
-		}
-		args := fields{"limit": 100}
-		if cursor != "" {
-			args["cursor"] = cursor
-		}
-		if err = r.call("model/list", args, &page); err != nil {
-			return list, acct.Account.Email, err
-		}
-		for _, m := range page.Data {
-			id := m.Model
-			if id == "" {
-				id = m.ID
-			}
-			if id != "" {
-				list = append(list, id)
-			}
-		}
-		if page.NextCursor == "" || page.NextCursor == cursor {
-			break
-		}
-		cursor = page.NextCursor
-	}
-	return list, acct.Account.Email, nil
-}
-
 type option struct {
-	Value   string
-	Options []option
+	Name, Value string
+	Options     []option
 }
 type acpSession struct {
 	SessionID string
 	Models    struct {
-		AvailableModels []struct{ ModelID string }
+		AvailableModels []struct{ ModelID, Name string }
 		CurrentModelID  string
 	}
-	ConfigOptions []struct {
-		ID, Category, CurrentValue string
-		Options                    []option
+	ConfigOptions []configOption
+}
+
+func (a acpSession) modelName(id string) string {
+	var find func([]option) string
+	find = func(list []option) string {
+		for _, op := range list {
+			if op.Value == id {
+				return op.Name
+			}
+			if name := find(op.Options); name != "" {
+				return name
+			}
+		}
+		return ""
 	}
+	for _, o := range a.ConfigOptions {
+		if o.Category == "model" || o.ID == "model" {
+			if name := find(o.Options); name != "" {
+				return name
+			}
+		}
+	}
+	for _, model := range a.Models.AvailableModels {
+		if model.ModelID == id {
+			return model.Name
+		}
+	}
+	return ""
 }
 
 func (a acpSession) models() (ids []string, key, current string) {
@@ -226,36 +214,6 @@ func (r *rpc) openSession(dir, id string) (acpSession, bool, error) {
 	return session, restoring, err
 }
 
-func (p profile) catalogue(project string) ([]string, string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	switch p.Agent {
-	case "codex":
-		return p.codexInfo(ctx)
-	case "claude":
-		cmd, err := p.command(ctx, "auth", "status", "--json")
-		if err != nil {
-			return nil, "", err
-		}
-		var status struct{ Email string }
-		if b, err := cmd.Output(); err == nil {
-			_ = json.Unmarshal(b, &status)
-		}
-		return []string{"sonnet", "opus", "haiku", "fable"}, status.Email, nil
-	}
-	r, err := startRPC(ctx, p)
-	if err != nil {
-		return nil, "", err
-	}
-	defer r.close()
-	session, _, err := r.openSession(project, "")
-	ids, _, current := session.models()
-	if len(ids) == 0 && current != "" {
-		ids = []string{current}
-	}
-	return ids, "", err
-}
-
 func (p profile) send(ctx context.Context, c chat, q string, show func(string)) (string, thread, error) {
 	t := c.Threads[p.ID]
 	if t.ID == "" {
@@ -263,11 +221,11 @@ func (p profile) send(ctx context.Context, c chat, q string, show func(string)) 
 	}
 	model := c.Active.Model
 	if p.Agent == "codex" || p.Agent == "claude" {
-		text, id, err := p.native(ctx, model, c.prompt(q, t.Seen), t.ID)
+		text, id, err := p.native(ctx, model, c.Active.Effort, c.prompt(q, t.Seen), t.ID)
 		if err == nil {
 			show(text)
 		}
-		return text, thread{id, len(c.Turns) + 1}, err
+		return text, thread{ID: id, Seen: len(c.Turns) + 1}, err
 	}
 	r, err := startRPC(ctx, p)
 	if err != nil {
@@ -281,28 +239,20 @@ func (p profile) send(ctx context.Context, c chat, q string, show func(string)) 
 	if !resumed {
 		t.Seen = 0
 	}
-	_, key, current := a.models()
-	if current != model {
-		params := fields{"sessionId": a.SessionID}
-		method := "session/set_model"
-		if key != "" {
-			method = "session/set_config_option"
-			params["configId"] = key
-			params["value"] = model
-		} else {
-			params["modelId"] = model
-		}
-		if err = r.call(method, params, nil); err != nil {
-			return "", thread{}, fmt.Errorf("could not select %q: %w", model, err)
-		}
+	if err = r.selectACP(&a, model); err != nil {
+		return "", thread{}, err
+	}
+	if err = r.setEffort(a, c.Active.Effort); err != nil {
+		return "", thread{}, err
 	}
 	// Ignore transcript replay from session/load.
 	r.text.Reset()
+	r.toolActivity = false
 	r.show = show
 	req := fields{"sessionId": a.SessionID, "prompt": []fields{{"type": "text", "text": c.prompt(q, t.Seen)}}}
 	var result struct{ StopReason string }
 	if err = r.call("session/prompt", req, &result); err != nil {
-		return "", thread{}, err
+		return "", thread{}, usageError(err.Error(), !r.toolActivity && r.text.Len() == 0)
 	}
 	if result.StopReason == "cancelled" {
 		return "", thread{}, context.Canceled
@@ -310,5 +260,9 @@ func (p profile) send(ctx context.Context, c chat, q string, show func(string)) 
 	if r.text.Len() == 0 {
 		return "", thread{}, errors.New("no reply received")
 	}
-	return r.text.String(), thread{a.SessionID, len(c.Turns) + 1}, nil
+	if r.options != nil {
+		a.ConfigOptions = r.options
+	}
+	_, _, effort := a.effort()
+	return r.text.String(), thread{ID: a.SessionID, Seen: len(c.Turns) + 1, ReportedEffort: effort}, nil
 }
