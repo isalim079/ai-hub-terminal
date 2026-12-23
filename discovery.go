@@ -23,6 +23,10 @@ func (h *hub) fetch(p profile) {
 		c.list, c.email, err = p.fetchModels(ctx, project)
 		if errors.Is(err, errCodexSignedOut) {
 			c.ok = false
+			c.note = "Account signed out"
+		}
+		if err != nil && c.ok {
+			c.note = "Model list request failed · try /refresh"
 		}
 		ch <- c
 	}()
@@ -33,6 +37,7 @@ func (h *hub) collectModels() {
 		select {
 		case c := <-ch:
 			delete(h.fetching, id)
+			h.discoveryNotes[id] = c.note
 			if !c.ok {
 				h.connected[id] = false
 				delete(h.models, id)

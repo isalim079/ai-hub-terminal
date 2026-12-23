@@ -48,6 +48,10 @@ func fakeCLI() {
 		return
 	}
 	if args[0] == "auth" {
+		if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "opencode-login" && slices.Equal(args, []string{"auth", "list", "--format", "json"}) {
+			fmt.Println(`[{"id":"github-copilot","name":"GitHub Copilot","connections":[{"type":"credential","label":"work"}]}]`)
+			return
+		}
 		if args[1] == "status" {
 			fmt.Println(`{"loggedIn":true,"email":"a@example.com"}`)
 		}
@@ -88,6 +92,41 @@ func fakeCLI() {
 		}
 		return
 	}
+	behavior := os.Getenv("AI_HUB_TEST_BEHAVIOR")
+	if strings.HasPrefix(behavior, "copilot-sdk") && slices.Equal(args, []string{"--server", "--stdio"}) {
+		wire := &copilotFrames{in: bufio.NewReader(os.Stdin), out: os.Stdout}
+		catalogue := fields{"models": []fields{{
+			"id": "available-model", "name": "Available Model",
+			"defaultReasoningEffort": "medium", "supportedReasoningEfforts": []string{"low", "medium"},
+		}}}
+		wire.Encode(fields{"method": "host.event", "params": fields{}})
+		for {
+			var req struct {
+				ID     any
+				Method string
+			}
+			if wire.Decode(&req) != nil {
+				return
+			}
+			result := fields{}
+			switch req.Method {
+			case "models.list":
+				if behavior == "copilot-sdk" {
+					result = catalogue
+				}
+			case "session.create":
+				result["sessionId"] = "sdk-check"
+			case "session.model.list":
+				if behavior == "copilot-sdk-session" {
+					result = catalogue
+				}
+			case "session.destroy":
+			default:
+				os.Exit(4)
+			}
+			wire.Encode(fields{"id": req.ID, "result": result})
+		}
+	}
 	dec := json.NewDecoder(os.Stdin)
 	enc := json.NewEncoder(os.Stdout)
 	chunk := func(text string) {
@@ -95,6 +134,12 @@ func fakeCLI() {
 	}
 	model := "old"
 	effort := ""
+	if i := slices.Index(args, "--model"); i >= 0 && i+1 < len(args) {
+		model = args[i+1]
+	}
+	if i := slices.Index(args, "--reasoning-effort"); i >= 0 && i+1 < len(args) {
+		effort = args[i+1]
+	}
 	for {
 		var msg struct {
 			ID     any
@@ -123,6 +168,9 @@ func fakeCLI() {
 				chunk("replayed")
 			}
 			result["sessionId"] = "acp-id"
+			if strings.HasPrefix(behavior, "copilot-sdk") {
+				break
+			}
 			result["configOptions"] = []fields{{"id": "engine", "category": "model", "currentValue": "old", "options": []fields{{"value": "new"}}}}
 		case "session/set_config_option":
 			if msg.Params["configId"] == "budget" {
@@ -134,6 +182,10 @@ func fakeCLI() {
 				}
 			}
 		case "session/prompt":
+			if strings.HasPrefix(behavior, "copilot-sdk") {
+				chunk(strings.Join(args, " "))
+				break
+			}
 			chunk("reply ")
 			chunk(model + effort)
 		default:

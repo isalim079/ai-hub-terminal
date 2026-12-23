@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,8 @@ type rpc struct {
 	cmd          *exec.Cmd
 	input        io.WriteCloser
 	stop         func() bool
-	enc          *json.Encoder
-	dec          *json.Decoder
+	enc          interface{ Encode(any) error }
+	dec          interface{ Decode(any) error }
 	seq          int
 	options      []configOption
 	text         strings.Builder
@@ -24,7 +25,7 @@ type rpc struct {
 	toolActivity bool
 }
 
-func startRPC(ctx context.Context, p profile) (*rpc, error) {
+func startRPC(ctx context.Context, p profile, args ...string) (*rpc, error) {
 	arg := "acp"
 	switch p.Agent {
 	case "codex":
@@ -32,10 +33,15 @@ func startRPC(ctx context.Context, p profile) (*rpc, error) {
 	case "copilot":
 		arg = "--acp"
 	}
-	cmd, err := p.command(ctx, arg)
+	return startAgentRPC(ctx, p, "", false, append([]string{arg}, args...)...)
+}
+
+func startAgentRPC(ctx context.Context, p profile, project string, framed bool, args ...string) (*rpc, error) {
+	cmd, err := p.command(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
+	cmd.Dir = project
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -51,6 +57,10 @@ func startRPC(ctx context.Context, p profile) (*rpc, error) {
 		return nil, err
 	}
 	r := &rpc{cmd: cmd, input: in, enc: json.NewEncoder(in), dec: json.NewDecoder(out)}
+	if framed {
+		wire := &copilotFrames{in: bufio.NewReader(out), out: in}
+		r.enc, r.dec = wire, wire
+	}
 	// A grandchild may inherit stdout, keeping Decode blocked after the CLI exits.
 	r.stop = context.AfterFunc(ctx, func() { out.Close(); in.Close() })
 	return r, nil
@@ -208,6 +218,9 @@ func (r *rpc) openSession(dir, id string) (acpSession, bool, error) {
 		session.SessionID = id
 	}
 	err = r.call(method, params, &session)
+	if len(session.ConfigOptions) == 0 {
+		session.ConfigOptions = r.options
+	}
 	if err == nil && session.SessionID == "" {
 		err = errors.New("agent returned an empty session ID")
 	}
@@ -227,7 +240,20 @@ func (p profile) send(ctx context.Context, c chat, q string, show func(string)) 
 		}
 		return text, thread{ID: id, Seen: len(c.Turns) + 1}, err
 	}
-	r, err := startRPC(ctx, p)
+	var args []string
+	if p.Agent == "copilot" {
+		if model == "" || strings.HasPrefix(model, "-") {
+			return "", thread{}, errors.New("invalid Copilot model")
+		}
+		args = []string{"--model", model}
+		if c.Active.Effort != "" {
+			if !validLevel(c.Active.Effort) {
+				return "", thread{}, errors.New("invalid reasoning level")
+			}
+			args = append(args, "--reasoning-effort", c.Active.Effort)
+		}
+	}
+	r, err := startRPC(ctx, p, args...)
 	if err != nil {
 		return "", thread{}, err
 	}
@@ -239,11 +265,13 @@ func (p profile) send(ctx context.Context, c chat, q string, show func(string)) 
 	if !resumed {
 		t.Seen = 0
 	}
-	if err = r.selectACP(&a, model); err != nil {
-		return "", thread{}, err
-	}
-	if err = r.setEffort(a, c.Active.Effort); err != nil {
-		return "", thread{}, err
+	if p.Agent != "copilot" {
+		if err = r.selectACP(&a, model); err != nil {
+			return "", thread{}, err
+		}
+		if err = r.setEffort(a, c.Active.Effort); err != nil {
+			return "", thread{}, err
+		}
 	}
 	// Ignore transcript replay from session/load.
 	r.text.Reset()

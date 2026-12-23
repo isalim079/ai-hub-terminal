@@ -74,10 +74,12 @@ AI Hub has adapters for six CLIs. It ships no model catalog or reasoning presets
 | Claude Code | Reads model options from the [Claude CLI](https://code.claude.com/docs/en/cli-reference) initialization response. |
 | Antigravity | Checks `agy login --status` and reads model options from `agy acp`. |
 | Cursor | Checks `cursor-agent` or `agent` status and reads its ACP options. |
-| GitHub Copilot | Uses [Copilot ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) to check session availability and read models. |
+| GitHub Copilot | Uses [Copilot ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) to check session availability. If ACP omits the catalog, AI Hub checks both Copilot SDK catalogs. If neither lists models, a connected account can still use Copilot Auto. |
 | OpenCode | Checks its authentication list and uses ACP model choices. |
 
 [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/session-config-options) options can change when the model changes. AI Hub checks options for the selected model when necessary. When the provider reports no reasoning levels, it uses the provider’s settings. Changing the active model leaves your saved default in place.
+
+If you signed in to GitHub Copilot inside OpenCode, look for those models under the OpenCode profile. To use the standalone Copilot profile, authenticate the Copilot CLI through `/add-account` or `copilot login`, then run `/refresh`.
 
 ## History and local data
 

@@ -30,18 +30,19 @@ const help = `
 
 type hub struct {
 	*ui
-	disk        store
-	cfg         settings
-	current     chat
-	models      map[string]catalogue
-	connected   map[string]bool
-	pending     chan connection
-	remaining   int
-	cancelScan  context.CancelFunc
-	scanContext context.Context
-	slots       chan struct{}
-	fetching    map[string]chan connection
-	changed     chan struct{}
+	disk           store
+	cfg            settings
+	current        chat
+	models         map[string]catalogue
+	connected      map[string]bool
+	discoveryNotes map[string]string
+	pending        chan connection
+	remaining      int
+	cancelScan     context.CancelFunc
+	scanContext    context.Context
+	slots          chan struct{}
+	fetching       map[string]chan connection
+	changed        chan struct{}
 }
 
 func main() {

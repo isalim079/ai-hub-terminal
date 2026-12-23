@@ -33,6 +33,52 @@ func TestSignedOutStaysHidden(t *testing.T) {
 	}
 }
 
+func TestOpenCodeUsesItsNormalAuthService(t *testing.T) {
+	s := sandbox(t, "opencode")
+	t.Setenv("AI_HUB_TEST_BEHAVIOR", "opencode-login")
+	p := profile{ID: "opencode", Agent: "opencode"}
+	if state := p.probe(context.Background(), s.project); !state.ok {
+		t.Fatal("the OpenCode profile should use the existing service's sign-ins")
+	}
+	list, _, err := p.catalogue(s.project)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("expected models through OpenCode ACP: %v", err)
+	}
+}
+
+func TestCopilotFindsModelsOutsideACP(t *testing.T) {
+	s := sandbox(t, "copilot")
+	t.Setenv("AI_HUB_TEST_BEHAVIOR", "copilot-sdk")
+	p := profile{ID: "copilot", Agent: "copilot"}
+	state := p.probe(context.Background(), s.project)
+	model, ok := state.list.find("available-model")
+	if !state.ok || !ok || model.Default != "medium" || !slices.Equal(model.Efforts, []string{"low", "medium"}) {
+		t.Fatalf("expected the SDK catalog after an empty ACP response: %#v", state)
+	}
+	c := chat{Active: target{Profile: p.ID, Model: model.ID, Effort: "medium"}, Project: s.project}
+	got, _, err := p.send(context.Background(), c, "hello", func(string) {})
+	if err != nil || got != "--acp --model available-model --reasoning-effort medium" {
+		t.Fatalf("selection did not reach Copilot: %q, %v", got, err)
+	}
+}
+
+func TestCopilotSessionCatalogAndAuto(t *testing.T) {
+	for _, tc := range []struct{ behavior, model string }{
+		{"copilot-sdk-session", "available-model"},
+		{"copilot-sdk-empty", "auto"},
+	} {
+		t.Run(tc.behavior, func(t *testing.T) {
+			s := sandbox(t, "copilot")
+			t.Setenv("AI_HUB_TEST_BEHAVIOR", tc.behavior)
+			p := profile{ID: "copilot", Agent: "copilot"}
+			state := p.probe(context.Background(), s.project)
+			if _, ok := state.list.find(tc.model); !state.ok || !ok {
+				t.Fatalf("expected %q in the fallback catalog: %#v", tc.model, state)
+			}
+		})
+	}
+}
+
 func TestAccessMethodsRespectCLI(t *testing.T) {
 	s := sandbox(t, "codex")
 	p := profile{Agent: "codex", ID: "test", Home: s.project}

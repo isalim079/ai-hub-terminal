@@ -143,6 +143,12 @@ func (h *hub) chooseModel(p profile) (target, bool) {
 
 func (h *hub) chooseEffort(p profile, m modelInfo, explicit bool) (target, bool) {
 	t := target{Profile: p.ID, Model: m.ID}
+	if p.Agent == "copilot" && m.ID == "auto" && len(m.Efforts) == 0 {
+		if explicit {
+			h.print("Copilot controls reasoning for Auto.\n")
+		}
+		return t, !explicit
+	}
 	if homeVar[p.Agent] == "" && len(m.Efforts) == 0 {
 		h.progress("Checking reasoning options for " + m.ID + "…")
 		result, err := p.acpEfforts(h.disk.project, m.ID)
@@ -196,6 +202,7 @@ func (h *hub) chooseEffort(p profile, m modelInfo, explicit bool) (target, bool)
 func (h *hub) pickChatModel(agent, profileID string, first bool) (target, bool) {
 	for !h.done && h.screen != nil {
 		var choices []target
+		var currentRows []row
 		live := func() (string, []row) {
 			choices = nil
 			var rows []row
@@ -242,6 +249,28 @@ func (h *hub) pickChatModel(agent, profileID string, first bool) (target, bool) 
 					choices = append(choices, t)
 				}
 			}
+			for _, p := range h.cfg.Profiles {
+				if (agent != "" && p.Agent != agent) || (profileID != "" && p.ID != profileID) ||
+					(p.Agent != "copilot" && p.Agent != "opencode") || (len(h.models[p.ID]) > 0 && h.discoveryNotes[p.ID] == "") {
+					continue
+				}
+				note := h.discoveryNotes[p.ID]
+				if note == "" {
+					_, checked := h.connected[p.ID]
+					switch {
+					case !checked:
+						note = "Checking sign-in…"
+					case h.fetching[p.ID] != nil:
+						note = "Fetching models…"
+					case h.connected[p.ID]:
+						note = "CLI reported no models"
+					default:
+						note = "Login could not be verified"
+					}
+				}
+				rows = append(rows, row{names[p.Agent], note})
+				choices = append(choices, target{Profile: p.ID})
+			}
 			if loading {
 				title += "  ·  scanning…"
 			} else if len(profiles) == 0 {
@@ -251,6 +280,7 @@ func (h *hub) pickChatModel(agent, profileID string, first bool) (target, bool) 
 			if unavailable > 0 && !loading {
 				title += fmt.Sprintf("  ·  %d model lists unavailable", unavailable)
 			}
+			currentRows = rows
 			return title, rows
 		}
 		s := h.screen
@@ -264,6 +294,10 @@ func (h *hub) pickChatModel(agent, profileID string, first bool) (target, bool) 
 		t := choices[i]
 		if t.Profile == "" {
 			h.connect()
+			return target{}, false
+		}
+		if t.Model == "" {
+			h.print("%s · %s\n", clean(currentRows[i].label), clean(currentRows[i].detail))
 			return target{}, false
 		}
 		p, _ := h.cfg.find(t.Profile)

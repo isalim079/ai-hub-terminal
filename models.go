@@ -187,6 +187,11 @@ func (p profile) fetchModels(parent context.Context, project string) (catalogue,
 		return list, email, err
 	case "claude":
 		return p.claudeModels(ctx)
+	case "copilot":
+		list, err := p.copilotModels(ctx, project)
+		if err == nil && len(list) > 0 {
+			return list, "", nil
+		}
 	}
 	r, err := startRPC(ctx, p)
 	if err != nil {
@@ -197,7 +202,11 @@ func (p profile) fetchModels(parent context.Context, project string) (catalogue,
 	if err != nil {
 		return nil, "", err
 	}
-	return a.catalogue(), "", nil
+	list := a.catalogue()
+	if p.Agent == "copilot" && len(list) == 0 {
+		list = copilotAutoCatalog()
+	}
+	return list, "", nil
 }
 func (a acpSession) catalogue() catalogue {
 	ids, _, current := a.models()

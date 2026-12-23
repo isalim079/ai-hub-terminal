@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,10 +21,16 @@ type connection struct {
 	ok    bool
 	email string
 	list  catalogue
+	note  string
 }
 
-func (p profile) probe(ctx context.Context, project string) connection {
-	state := connection{id: p.ID}
+func (p profile) probe(ctx context.Context, project string) (state connection) {
+	state.id = p.ID
+	defer func() {
+		if ctx.Err() == context.DeadlineExceeded {
+			state.note = "Check timed out · try /refresh"
+		}
+	}()
 	if p.Home != "" {
 		if info, err := os.Stat(p.Home); err != nil || !info.IsDir() {
 			return state
@@ -34,18 +41,38 @@ func (p profile) probe(ctx context.Context, project string) connection {
 		"claude":   {"auth", "status", "--json"},
 		"agy":      {"login", "--status"},
 		"cursor":   {"status", "--format", "json"},
-		"opencode": {"auth", "list", "--format", "json", "--standalone"},
+		"opencode": {"auth", "list", "--format", "json"},
 	}
 	if p.Agent == "copilot" {
 		// Copilot refuses session/new when neither GitHub auth nor BYOK is available.
 		r, err := startRPC(ctx, p)
 		if err != nil {
+			state.note = "Could not start Copilot CLI"
 			return state
 		}
 		defer r.close()
 		a, _, err := r.openSession(project, "")
 		state.list = a.catalogue()
 		state.ok = err == nil
+		if state.ok && len(state.list) == 0 {
+			// This version can open ACP sessions without publishing the model
+			// picker. Ask the SDK server for the same account's catalog.
+			state.list, err = p.copilotModels(ctx, project)
+			if len(state.list) == 0 {
+				state.list = copilotAutoCatalog()
+				state.note = "Copilot's full catalog is unavailable"
+				if err != nil {
+					state.note = "Copilot catalog request failed"
+				}
+			}
+			return state
+		}
+		if err != nil {
+			state.note = "Copilot session check failed"
+			if strings.Contains(strings.ToLower(err.Error()), "authentication required") {
+				state.note = "Standalone CLI needs sign-in · /add-account"
+			}
+		}
 		return state
 	}
 	if args[p.Agent] == nil {
@@ -55,8 +82,18 @@ func (p profile) probe(ctx context.Context, project string) connection {
 	if err != nil {
 		return state
 	}
+	cmd.Dir = project
 	out, err := cmd.Output()
 	if err != nil {
+		if p.Agent == "opencode" {
+			state.note = "OpenCode auth check failed"
+			if failure, ok := err.(*exec.ExitError); ok {
+				stderr := strings.ToLower(string(failure.Stderr))
+				if strings.Contains(stderr, "eperm") || strings.Contains(stderr, "operation not permitted") {
+					state.note = "OpenCode auth check blocked by permissions"
+				}
+			}
+		}
 		return state
 	}
 	switch p.Agent {
@@ -76,7 +113,14 @@ func (p profile) probe(ctx context.Context, project string) connection {
 		}
 	case "opencode":
 		var v any
-		state.ok = json.Unmarshal(out, &v) == nil && hasLogin(v)
+		if json.Unmarshal(out, &v) != nil {
+			state.note = "OpenCode auth output unreadable"
+		} else {
+			state.ok = hasLogin(v)
+			if !state.ok {
+				state.note = "No OpenCode provider sign-in · /add-account"
+			}
+		}
 	}
 	return state
 }
@@ -96,6 +140,12 @@ func hasLogin(v any) bool {
 		}
 		if data["type"] == "oauth" || data["type"] == "api" || data["type"] == "wellknown" {
 			return true
+		}
+		// OpenCode v2 lists integrations with their saved or environment connections.
+		if id, ok := data["id"].(string); ok && id != "" {
+			if connections, ok := data["connections"].([]any); ok && len(connections) > 0 {
+				return true
+			}
 		}
 		for _, field := range []string{"credentials", "accounts", "integrations", "providers", "connected", "env"} {
 			if items, ok := data[field].([]any); ok && hasLogin(items) {
@@ -125,6 +175,7 @@ func (h *hub) refresh() error {
 		}
 	}
 	h.connected = map[string]bool{}
+	h.discoveryNotes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancelScan = cancel
 	h.scanContext = ctx
@@ -144,7 +195,11 @@ func (h *hub) refresh() error {
 				return
 			}
 			defer func() { <-slots }()
-			timeout, stop := context.WithTimeout(ctx, 5*time.Second)
+			limit := 5 * time.Second
+			if p.Agent == "opencode" || p.Agent == "copilot" {
+				limit = 12 * time.Second
+			}
+			timeout, stop := context.WithTimeout(ctx, limit)
 			defer stop()
 			ch <- p.probe(timeout, project)
 			notifyDiscovery(changed)
@@ -195,6 +250,7 @@ func (h *hub) waitAccount(id string) {
 func (h *hub) accept(c connection) {
 	h.remaining--
 	h.connected[c.id] = c.ok
+	h.discoveryNotes[c.id] = c.note
 	if c.ok && h.screen != nil {
 		if p, ok := h.cfg.find(c.id); ok {
 			if p.Agent == "copilot" {
@@ -225,6 +281,7 @@ func (h *hub) check(p profile) bool {
 	defer cancel()
 	c := p.probe(ctx, h.disk.project)
 	h.connected[p.ID] = c.ok
+	h.discoveryNotes[p.ID] = c.note
 	if !c.ok {
 		delete(h.models, p.ID)
 	}
