@@ -1,0 +1,52 @@
+name: Verify public npm install
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/npm-install.yml'
+
+permissions: {}
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            shell: zsh -e {0}
+          - os: ubuntu-latest
+            shell: bash
+          - os: windows-latest
+            shell: pwsh
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the public latest tag
+        shell: bash
+        run: |
+          npm view ai-hub-terminal@latest version bin --json > latest.json
+          cat latest.json
+          node -e '
+            const m = require("./latest.json");
+            if (m.version === "0.0.0-stage") {
+              throw Error("npm still serves its placeholder. Check the release in Staged Packages.");
+            }
+            if (!m.bin?.["ai-hub"]) throw Error("latest does not declare the ai-hub command");
+          '
+      - name: Install and use the command immediately
+        shell: ${{ matrix.shell }}
+        run: |
+          npm i -g ai-hub-terminal
+          ai-hub --version
+      - name: Compare the command output with the registry
+        shell: bash
+        run: |
+          expected=$(node -p 'require("./latest.json").version')
+          actual=$(ai-hub --version | tr -d '\r')
+          test "$actual" = "ai-hub $expected"

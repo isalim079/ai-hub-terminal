@@ -27,6 +27,12 @@ Complete npm’s authentication prompt. Keep tokens, recovery codes and one-time
 
 ## Verify the public package
 
+Run [Verify public npm install](https://github.com/isalim079/ai-hub-terminal/actions/workflows/npm-install.yml) after npm finishes processing each release. It checks the public `latest` tag and installs by name in clean environments on macOS, Linux and Windows. The same shell must resolve `ai-hub --version` immediately after installation.
+
+If npm shows `0.0.0-stage`, it is serving a placeholder with no command. Check `npm stage list ai-hub-terminal` as the publisher. If your intended release is awaiting approval, review its version, publisher and checksum in [Staged Packages](https://docs.npmjs.com/staged-publishing/) before approving it with 2FA. If processing is still underway, wait for it to finish. Users who installed the placeholder need to run the global install again after the real release becomes available.
+
+To check manually, run the following commands.
+
 ```sh
 npm view ai-hub-terminal@latest version repository.url
 npm i -g ai-hub-terminal
