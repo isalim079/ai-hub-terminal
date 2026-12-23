@@ -19,6 +19,9 @@ jobs:
             shell: pwsh
     runs-on: ${{ matrix.os }}
     timeout-minutes: 6
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -36,7 +39,6 @@ jobs:
             if (!m.bin?.["ai-hub"]) throw Error("latest does not declare the ai-hub command");
           '
       - name: Install and use the command immediately
-        shell: ${{ matrix.shell }}
         run: |
           npm i -g ai-hub-terminal
           ai-hub --version
