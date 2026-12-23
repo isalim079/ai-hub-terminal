@@ -1,0 +1,10 @@
+.local/
+bin/
+ai-hub
+ai-hub.exe
+.DS_Store
+dist/
+*.tgz
+node_modules/
+.yarn/
+.pnp.*

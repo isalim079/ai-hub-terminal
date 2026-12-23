@@ -1,0 +1,32 @@
+{
+  "name": "@ai-hub-cli/cli",
+  "version": "0.1.0-dev",
+  "description": "Switch between coding agents, accounts and models in one terminal chat.",
+  "license": "MIT",
+  "bin": {
+    "ai-hub": "npm/ai-hub.cjs"
+  },
+  "files": [
+    "npm/ai-hub.cjs",
+    "dist/native/"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "prepack": "node npm/build.cjs",
+    "test": "go test ./... && node npm/test-install.cjs"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/isalim079/ai-hub.git"
+  },
+  "bugs": {
+    "url": "https://github.com/isalim079/ai-hub/issues"
+  },
+  "preferUnplugged": true
+}

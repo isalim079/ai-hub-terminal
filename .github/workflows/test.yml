@@ -1,0 +1,35 @@
+name: Test AI Hub
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: go vet ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+      - run: go build -trimpath .
+      - name: Check for data races
+        if: runner.os == 'Linux'
+        run: go test -race -timeout 120s ./...
+      - name: Pack preview
+        if: runner.os == 'Linux'
+        run: npm pack --ignore-scripts
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ai-hub-preview
+          path: '*.tgz'
+          if-no-files-found: error
