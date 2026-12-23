@@ -12,22 +12,22 @@ You need at least one supported CLI on your PATH. It’s easiest to sign in to t
 
 ### Install AI Hub
 
-The npm package is named `ai-hub-cli`. Run it with `ai-hub`. The installer includes native executables for macOS, Windows and Linux on x64 and ARM64. You need [Node.js](https://nodejs.org/) 18 or newer.
+The npm package is named `ai-hub-terminal`. Run it with `ai-hub`. The installer includes native executables for macOS, Windows and Linux on x64 and ARM64. You need [Node.js](https://nodejs.org/) 18 or newer.
 
-**Preview download** — [Download AI Hub 0.1.0-dev](https://raw.githubusercontent.com/isalim079/ai-hub/main/releases/ai-hub-cli-0.1.0-dev.tgz) · [SHA-256 checksum](https://github.com/isalim079/ai-hub/blob/main/releases/SHA256SUMS)
+**Preview download** — [Download AI Hub 0.1.0-dev](https://raw.githubusercontent.com/isalim079/ai-hub/main/releases/ai-hub-terminal-0.1.0-dev.tgz) · [SHA-256 checksum](https://github.com/isalim079/ai-hub/blob/main/releases/SHA256SUMS)
 
 Open a terminal in the download folder. Choose one of the following commands to install the preview globally.
 
 ```sh
-npm install -g ./ai-hub-cli-0.1.0-dev.tgz
+npm install -g ./ai-hub-terminal-0.1.0-dev.tgz
 ```
 
-With Yarn Classic, use `yarn global add file:./ai-hub-cli-0.1.0-dev.tgz`. With modern Yarn, run `yarn dlx -p "ai-hub-cli@file:/absolute/path/ai-hub-cli-0.1.0-dev.tgz" ai-hub` from your project directory, using the absolute path to your download.
+With Yarn Classic, use `yarn global add file:./ai-hub-terminal-0.1.0-dev.tgz`. With modern Yarn, run `yarn dlx -p "ai-hub-terminal@file:/absolute/path/ai-hub-terminal-0.1.0-dev.tgz" ai-hub` from your project directory, using the absolute path to your download.
 
 **Registry installation** — Once this project’s first npm release is published, you can install it by name.
 
 ```sh
-npm i -g ai-hub-cli
+npm i -g ai-hub-terminal
 ai-hub --version
 ```
 
