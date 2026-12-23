@@ -8,46 +8,29 @@ AI Hub is free and [MIT licensed](LICENSE). You still need access to the agents 
 
 ## Get started
 
-You need at least one supported CLI on your PATH. It’s easiest to sign in to that CLI first. You can also sign in to Codex and Claude from AI Hub.
-
-### Install AI Hub
-
-The npm package is named `ai-hub-terminal`. Run it with `ai-hub`. The installer includes native executables for macOS, Windows and Linux on x64 and ARM64. You need [Node.js](https://nodejs.org/) 18 or newer.
-
-**Preview download** — [Download AI Hub 0.1.0-dev](https://raw.githubusercontent.com/isalim079/ai-hub-terminal/main/releases/ai-hub-terminal-0.1.0-dev.tgz) · [SHA-256 checksum](https://github.com/isalim079/ai-hub-terminal/blob/main/releases/SHA256SUMS)
-
-Open a terminal in the download folder. Choose one of the following commands to install the preview globally.
-
-```sh
-npm install -g ./ai-hub-terminal-0.1.0-dev.tgz
-```
-
-With Yarn Classic, use `yarn global add file:./ai-hub-terminal-0.1.0-dev.tgz`. With modern Yarn, run `yarn dlx -p "ai-hub-terminal@file:/absolute/path/ai-hub-terminal-0.1.0-dev.tgz" ai-hub` from your project directory, using the absolute path to your download.
-
-**Registry installation** — Once this project’s first npm release is published, you can install it by name.
+Install [Node.js](https://nodejs.org/) 18 or newer and at least one supported coding assistant. Make sure you can run that assistant in your terminal. The [ai-hub-terminal package on npm](https://www.npmjs.com/package/ai-hub-terminal) includes builds for macOS, Windows and Linux on x64 and ARM64.
 
 ```sh
 npm i -g ai-hub-terminal
 ai-hub --version
 ```
 
-### Build from source
-
-Install [Go 1.23 or newer](https://go.dev/dl/) and open the folder containing this README. AI Hub uses only the Go standard library.
-
-On macOS or Linux, run `go build -trimpath -o bin/ai-hub .`. On Windows, run `go build -trimpath -o bin/ai-hub.exe .`. Add the resulting `bin` folder to your PATH, or copy the executable into a directory already on your PATH.
-
-### Start a chat
-
-Now open a project you trust and run:
+Open a project you trust and run the following command.
 
 ```sh
 ai-hub
 ```
 
-The first time, choose an agent, an account if prompted, and a model. That choice becomes your default. On later launches, AI Hub opens a fresh chat with that default. It checks which commands are installed and waits until you need an agent before starting it.
+The first time, choose an agent, an account if prompted, and a model. That choice becomes your default. On later launches, AI Hub opens a fresh chat with that default. Type `/history` to pick up an earlier conversation in the same folder.
 
 Use **↑** and **↓** to move, type to filter the list, press **Enter** to choose, or press **Esc** to go back. If your terminal doesn’t support interactive menus, enter the number beside an option.
+
+### Other ways to install
+
+- **Yarn Classic** — Run `yarn global add ai-hub-terminal` and then `ai-hub`.
+- **Modern Yarn** — Run `yarn dlx -p ai-hub-terminal ai-hub` from your project for a single session.
+- **Offline preview** — [Download the 0.1.0-dev archive](https://raw.githubusercontent.com/isalim079/ai-hub-terminal/aff9625e029056c76180826a45e474e72e676f9a/releases/ai-hub-terminal-0.1.0-dev.tgz) and [checksum](https://github.com/isalim079/ai-hub-terminal/blob/aff9625e029056c76180826a45e474e72e676f9a/releases/SHA256SUMS). In the download folder, run `npm install -g ./ai-hub-terminal-0.1.0-dev.tgz`.
+- **From source** — With [Go 1.23 or newer](https://go.dev/dl/), run `go build -trimpath -o bin/ai-hub .` on macOS or Linux, or `go build -trimpath -o bin/ai-hub.exe .` on Windows. Add the resulting `bin` folder to your PATH.
 
 ## Everyday commands
 
