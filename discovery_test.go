@@ -68,7 +68,7 @@ func TestChatSwitchesProvidersWithoutLeavingScreen(t *testing.T) {
 	p := profile{ID: "work", Agent: "codex", Label: "work", Home: s.project}
 	initial := target{Profile: p.ID, Model: "one", Effort: "high"}
 	h := &hub{
-		ui:        &ui{in: bufio.NewReader(strings.NewReader("new\r\x1b[B\rwork\r\r")), out: io.Discard},
+		ui:        &ui{in: bufio.NewReader(strings.NewReader("new\r\x1b[B\r\x1b[B\x1b[B\x1b[B\rwork\r\r\x1b[B\x1b[B\x1b[B\r")), out: io.Discard},
 		disk:      s,
 		cfg:       settings{Profiles: []profile{p, {ID: "agy", Agent: "agy"}}, Default: initial},
 		connected: map[string]bool{"work": true, "agy": true},

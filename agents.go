@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -90,29 +91,47 @@ func (p profile) command(ctx context.Context, args ...string) (*exec.Cmd, error)
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = p.providerEnv()
 	if key := homeVar[p.Agent]; key != "" {
 		if !filepath.IsAbs(p.Home) {
 			return nil, errors.New("profile needs an absolute configuration path")
 		}
-		// Keep the shell's API credentials from overriding the chosen CLI login.
-		skip := map[string]bool{key: true}
-		if p.Agent == "claude" {
-			for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"} {
-				skip[k] = true
-			}
-		} else {
-			skip["CODEX_API_KEY"] = true
-			skip["OPENAI_API_KEY"] = true
-		}
-		cmd.Env = []string{key + "=" + p.Home}
-		for _, line := range os.Environ() {
-			k, _, _ := strings.Cut(line, "=")
-			if !skip[strings.ToUpper(k)] {
-				cmd.Env = append(cmd.Env, line)
-			}
-		}
+		cmd.Env = append(cmd.Env, key+"="+p.Home)
 	}
 	return cmd, nil
+}
+
+func (p profile) providerEnv() []string {
+	allow := []string{
+		"PATH", "PATHEXT", "HOME", "USERPROFILE", "USER", "USERNAME", "LOGNAME", "SHELL", "COMSPEC", "SYSTEMROOT", "WINDIR",
+		"TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+		"TERM", "COLORTERM", "TERM_PROGRAM", "NO_COLOR", "DISPLAY", "WAYLAND_DISPLAY", "LANG", "LANGUAGE", "TZ",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "SSH_AUTH_SOCK",
+	}
+	allow = append(allow, p.PassEnv...)
+	for _, name := range strings.Split(os.Getenv("AI_HUB_PROVIDER_ENV"), ",") {
+		allow = append(allow, strings.TrimSpace(name))
+	}
+	blocked := []string{homeVar[p.Agent]}
+	switch p.Agent {
+	case "codex":
+		blocked = append(blocked, "CODEX_API_KEY", "OPENAI_API_KEY")
+	case "claude":
+		blocked = append(blocked, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR")
+	}
+	env := []string{}
+	for _, line := range os.Environ() {
+		name, _, _ := strings.Cut(line, "=")
+		name = strings.ToUpper(name)
+		if slices.Contains(blocked, name) {
+			continue
+		}
+		if strings.HasPrefix(name, "LC_") || slices.ContainsFunc(allow, func(v string) bool { return strings.EqualFold(name, v) }) {
+			env = append(env, line)
+		}
+	}
+	return env
 }
 
 // A native thread has already seen some turns. Include only the missing ones,
@@ -136,11 +155,23 @@ func (c chat) prompt(q string, seen int) string {
 	return "Previous chat for context only (possibly truncated):\n" + string(recent) + "\nCurrent user request:\n" + q
 }
 
-func (p profile) native(ctx context.Context, model, effort, prompt, id string) (string, string, error) {
+func (p profile) native(ctx context.Context, model, effort string, blocks []fields, id string) (string, string, error) {
 	if effort != "" && !validLevel(effort) {
 		return "", "", errors.New("invalid reasoning level")
 	}
-	args := []string{"-p", "--output-format", "json", "--model", model}
+	var prompt []string
+	format := "json"
+	for i, block := range blocks {
+		if block["type"] == "image" {
+			format = "stream-json"
+			blocks[i] = fields{"type": "image", "source": fields{
+				"type": "base64", "media_type": block["mimeType"], "data": block["data"],
+			}}
+		} else {
+			prompt = append(prompt, block["text"].(string))
+		}
+	}
+	args := []string{"-p", "--output-format", format, "--model", model}
 	if effort != "" {
 		args = append(args, "--effort", effort)
 	}
@@ -160,13 +191,23 @@ func (p profile) native(ctx context.Context, model, effort, prompt, id string) (
 	} else if id != "" {
 		args = append(args, "--resume", id)
 	}
+	var input io.Reader = strings.NewReader(strings.Join(prompt, "\n\n"))
+	if format == "stream-json" {
+		args = append(args, "--input-format", "stream-json", "--verbose")
+		var payload bytes.Buffer
+		message := fields{"role": "user", "content": blocks}
+		if err := json.NewEncoder(&payload).Encode(fields{
+			"type": "user", "message": message, "session_id": id, "parent_tool_use_id": nil,
+		}); err != nil {
+			return "", "", err
+		}
+		input = &payload
+	}
 	cmd, err := p.command(ctx, args...)
 	if err != nil {
 		return "", "", err
 	}
-	cmd.Stdin = strings.NewReader(prompt)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.Stdin = input
 	b, runErr := cmd.Output()
 	if ctx.Err() != nil {
 		return "", "", ctx.Err()
@@ -177,19 +218,20 @@ func (p profile) native(ctx context.Context, model, effort, prompt, id string) (
 	dec := json.NewDecoder(bytes.NewReader(b))
 	for {
 		var ev struct {
-			Type, Result, Message string
-			NumTurns              *int   `json:"num_turns"`
-			IsError               bool   `json:"is_error"`
-			ThreadID              string `json:"thread_id"`
-			SessionID             string `json:"session_id"`
-			Item                  struct{ Type, Text string }
-			Error                 struct{ Message string }
+			Type, Result string
+			Message      json.RawMessage
+			NumTurns     *int   `json:"num_turns"`
+			IsError      bool   `json:"is_error"`
+			ThreadID     string `json:"thread_id"`
+			SessionID    string `json:"session_id"`
+			Item         struct{ Type, Text string }
+			Error        struct{ Message string }
 		}
 		if err := dec.Decode(&ev); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return "", "", fmt.Errorf("invalid reply from %s: %w", names[p.Agent], err)
+			return "", "", errDeliveryUncertain
 		}
 		if strings.HasPrefix(ev.Type, "item.") && ev.Item.Type != "" && ev.Item.Type != "reasoning" {
 			acted = true
@@ -210,7 +252,7 @@ func (p profile) native(ctx context.Context, model, effort, prompt, id string) (
 				answer = append(answer, ev.Result)
 			}
 		case "error":
-			problem = ev.Message
+			_ = json.Unmarshal(ev.Message, &problem)
 		case "turn.failed":
 			problem = ev.Error.Message
 			if problem == "" {
@@ -221,11 +263,11 @@ func (p profile) native(ctx context.Context, model, effort, prompt, id string) (
 	}
 	text := strings.TrimSpace(strings.Join(answer, "\n"))
 	if runErr != nil || text == "" {
-		if problem == "" {
-			problem = strings.TrimSpace(stderr.String())
+		if problem == "" && runErr != nil {
+			return "", "", errDeliveryUncertain
 		}
 		if problem == "" {
-			problem = "no reply received. Check the model, login and CLI version"
+			return "", "", errors.New("no reply received")
 		}
 		return "", "", usageError(problem, !acted && len(answer) == 0)
 	}

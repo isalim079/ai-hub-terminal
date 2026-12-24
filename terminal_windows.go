@@ -30,7 +30,7 @@ func beginMenu() func() {
 	return func() { set(in, im); set(out, om) }
 }
 
-func termSize() (int, int) {
+func termSize() (int, int, float64) {
 	var info struct {
 		Size, Cursor [2]int16
 		Attributes   uint16
@@ -39,9 +39,9 @@ func termSize() (int, int) {
 	}
 	ok, _, _ := syscall.NewLazyDLL("kernel32.dll").NewProc("GetConsoleScreenBufferInfo").Call(os.Stdout.Fd(), uintptr(unsafe.Pointer(&info)))
 	if ok == 0 {
-		return 80, 24
+		return 80, 24, 0.5
 	}
-	return int(info.Window[2]-info.Window[0]) + 1, int(info.Window[3]-info.Window[1]) + 1
+	return int(info.Window[2]-info.Window[0]) + 1, int(info.Window[3]-info.Window[1]) + 1, 0.5
 }
 func replySignals() func() {
 	fd := syscall.Handle(os.Stdin.Fd())

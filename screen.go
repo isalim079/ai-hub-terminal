@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/signal"
 	"strings"
@@ -51,8 +50,12 @@ type screen struct {
 	multiline     bool
 	cursor        int
 	placeholder   string
-	art           []string
+	cellAspect    float64
+	emblemStep    int
+	emblemVisible bool
 	live          func() (string, []row)
+	keyRead       chan rune
+	pendingKeys   []rune
 }
 
 func (h *hub) openScreen() bool {
@@ -60,8 +63,8 @@ func (h *hub) openScreen() bool {
 	if restore == nil {
 		return false
 	}
-	s := &screen{h: h, restore: restore, art: emblem()}
-	s.width, s.height = termSize()
+	s := &screen{h: h, restore: restore}
+	s.resize()
 	h.screen = s
 	io.WriteString(h.out, enterScreen)
 	return true
@@ -95,7 +98,12 @@ func (h *hub) external(run func() error) error {
 func (h *hub) waitReply(ctx context.Context, run func(func(string), func(permissionRequest) string, func(toolActivity)) (string, thread, error)) (string, thread, error) {
 	show := func(chunk string) { h.print("%s", clean(chunk)) }
 	if h.screen == nil {
-		return run(show, nil, func(event toolActivity) { h.rememberTool(event) })
+		return run(show, func(request permissionRequest) string {
+			if request.local != nil {
+				return request.local()
+			}
+			return ""
+		}, func(event toolActivity) { h.rememberTool(event) })
 	}
 
 	restore := replySignals()
@@ -143,8 +151,7 @@ func (h *hub) waitReply(ctx context.Context, run func(func(string), func(permiss
 	receiving := false
 	draw := func() {
 		elapsed := time.Since(start)
-		labels := []string{"Waiting for reply", "Preparing response", "Still working"}
-		status := labels[int(elapsed/(3*time.Second))%len(labels)]
+		status := "Waiting for reply"
 		if activeTool != "" {
 			status = activeTool
 		} else if receiving {
@@ -161,7 +168,27 @@ func (h *hub) waitReply(ctx context.Context, run func(func(string), func(permiss
 		done <- result{text, thread, err}
 	}()
 	for {
+		var keys <-chan rune
+		if h.interactive && len(h.screen.pendingKeys) == 0 {
+			keys = h.screen.readKey()
+		}
 		select {
+		case key := <-keys:
+			s := h.screen
+			s.keyRead = nil
+			switch key {
+			case kPageUp:
+				s.scroll += max(1, s.height-10)
+			case kPageDown:
+				s.scroll = max(0, s.scroll-max(1, s.height-10))
+			case kEnd:
+				s.scroll = 0
+			case '\r', '\n':
+				// Enter during a running turn never submits the next draft.
+			default:
+				s.pendingKeys = append(s.pendingKeys, key)
+			}
+			draw()
 		case chunk := <-chunks:
 			activeTool = ""
 			if !receiving {
@@ -191,11 +218,7 @@ func (h *hub) waitReply(ctx context.Context, run func(func(string), func(permiss
 			}
 			return reply.text, reply.thread, reply.err
 		case <-ticker.C:
-			w, height := termSize()
-			if h.screen.width != w || h.screen.height != height {
-				h.screen.width, h.screen.height = w, height
-				h.screen.previous = nil
-			}
+			h.screen.resize()
 			draw()
 		}
 	}
@@ -220,12 +243,43 @@ func (s *screen) append(text string) {
 		return
 	}
 	parts := strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
+	if s.scroll > 0 {
+		margin := 2
+		if s.width < 50 {
+			margin = 1
+		}
+		w := max(1, s.width-2*margin)
+		wrapped := func(line string) int {
+			rows, used := 1, 0
+			for _, r := range line {
+				if used > 0 && used+cells(r) > w {
+					rows++
+					used = 0
+				}
+				used += cells(r)
+			}
+			return rows
+		}
+		if len(s.log) > 0 {
+			last := s.log[len(s.log)-1]
+			if last != "" {
+				s.scroll -= wrapped(last)
+			}
+			if last+parts[0] != "" || len(parts) > 1 {
+				s.scroll += wrapped(last + parts[0])
+			}
+		}
+		for i := 1; i < len(parts); i++ {
+			if parts[i] != "" || i < len(parts)-1 {
+				s.scroll += wrapped(parts[i])
+			}
+		}
+	}
 	if n := len(s.log); n != 0 {
 		s.log[n-1] += parts[0]
 		parts = parts[1:]
 	}
 	s.log = append(s.log, parts...)
-	s.scroll = 0
 	s.draw()
 }
 
@@ -270,38 +324,14 @@ func clip(s string, w int) string {
 func spaces(n int) string        { return strings.Repeat(" ", max(0, n)) }
 func pad(s string, w int) string { s = clip(s, w); return s + spaces(w-width(s)) }
 
-// Draw the hub as a 72 × 52 dot grid. Six ports orbit a split central diamond.
-func emblem() []string {
-	const w, h = 72, 52
-	var dots [h / 4][w / 2]int
-	marks := [4][2]int{{1, 8}, {2, 16}, {4, 32}, {64, 128}}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			dx, dy := (float64(x)-35.5)*0.86, float64(y)-25.5
-			dist := math.Hypot(dx, dy)
-			theta := math.Atan2(dy, dx)
-			sector := math.Remainder(theta, math.Pi/3)
-			u, v := dist*math.Cos(sector), math.Abs(dist*math.Sin(sector))
-			port := math.Hypot(u-21, v)
-			edge := dist * math.Cos(math.Pi/6-math.Abs(sector))
-			ring := edge >= 17.4 && edge <= 19.1
-			spoke := u > 9 && u <= 17 && v < 0.95
-			center := math.Abs(dx) + math.Abs(dy)*0.89
-			dot := port >= 2.05 && port < 4.45 || port > 4.4 && (ring || spoke) || center <= 10.9 && center > 6.4 || center <= 2.6
-			if dot {
-				dots[y/4][x/2] |= marks[y%4][x%2]
-			}
-		}
+func (s *screen) resize() bool {
+	width, height, aspect := termSize()
+	if width == s.width && height == s.height && aspect == s.cellAspect {
+		return false
 	}
-	lines := make([]string, len(dots))
-	for y, line := range dots {
-		var b strings.Builder
-		for _, dot := range line {
-			b.WriteRune(rune(0x2800 + dot))
-		}
-		lines[y] = b.String()
-	}
-	return lines
+	s.width, s.height, s.cellAspect = width, height, aspect
+	s.previous = nil
+	return true
 }
 
 func (s *screen) transcript(limit, w int) []string {
@@ -358,7 +388,10 @@ func (s *screen) footer(w int) string {
 			level = "provider default"
 		}
 	}
-	effort := "  " + clip(level, max(5, w/3))
+	if h.current.Modes[p.ID] == "plan" {
+		level = "Plan · " + level
+	}
+	effort := "  " + clip(level+h.quota.indicator(active), max(5, w/2))
 	provider := "  " + providerMark(p.Agent) + " " + p.name() + "   "
 	if width(provider+active.Model+effort) > w {
 		provider = "  " + names[p.Agent] + "  "
@@ -379,6 +412,7 @@ func providerMark(agent string) string {
 	return map[string]string{"codex": "⌘", "claude": "✳", "agy": "◈", "cursor": "◩", "opencode": "▣", "copilot": "◎"}[agent]
 }
 func (s *screen) frame() ([]string, int, int) {
+	s.emblemVisible = false
 	w, h := max(1, s.width), max(1, s.height)
 	rows := make([]string, h)
 	if w < 22 || h < 11 {
@@ -410,7 +444,7 @@ func (s *screen) frame() ([]string, int, int) {
 	rows[1] = indent + quiet + clip(s.h.disk.project, inner)
 	band := h - 5
 	rows[h-2] = s.footer(w)
-	hint := "Enter  send     Alt+Enter  newline     /  commands"
+	hint := "Enter  send     Alt+Enter  newline     Shift+Tab  mode     /  commands"
 	if s.scroll > 0 {
 		hint = "PgDn  newer messages     End  latest"
 	}
@@ -426,7 +460,7 @@ func (s *screen) frame() ([]string, int, int) {
 	if len(s.h.attachments) > 0 && !s.menu.picker && s.menu.title != "Commands" {
 		var names []string
 		for _, a := range s.h.attachments {
-			names = append(names, "["+a.name+"]")
+			names = append(names, fmt.Sprintf("[%s · %s]", a.name, a.size()))
 		}
 		attachments = strings.Join(names, " ") + "  ·  Ctrl+R remove"
 		if s.status == "" && s.scroll == 0 {
@@ -529,6 +563,9 @@ func (s *screen) frame() ([]string, int, int) {
 		limit := space
 		if s.replyStatus != "" {
 			limit--
+			if space >= 3 {
+				limit--
+			}
 		}
 		lines := s.transcript(limit, inner)
 		for i, line := range lines {
@@ -539,16 +576,23 @@ func (s *screen) frame() ([]string, int, int) {
 			rows[3+i] = indent + tone + clip(line, inner)
 		}
 		if s.replyStatus != "" {
-			rows[3+len(lines)] = indent + iris + clip(s.replyStatus, inner)
-		}
-	} else if space >= len(s.art) && w >= 42 && !m.picker && len(m.rows) == 0 {
-		top := 3 + (space-len(s.art))/2
-		for i, line := range s.art {
-			shade := fmt.Sprintf("\x1b[38;2;%d;%d;%dm", 103+i*3, 173-i*3, 215+i*2)
-			rows[top+i] = spaces((w-width(line))/2) + shade + line
+			statusRow := 3 + len(lines)
+			if len(lines) > 0 && space >= 3 {
+				statusRow++
+			}
+			rows[statusRow] = indent + iris + clip(s.replyStatus, inner)
 		}
 	} else if space > 2 && !m.picker && len(m.rows) == 0 {
-		rows[3+space/2] = spaces((w-13)/2) + iris + "◌ ── ◈ ── ◌"
+		art, columns := emblem(inner, space, s.cellAspect, s.emblemStep)
+		if len(art) > 0 {
+			s.emblemVisible = true
+			top := 3 + (space-len(art))/2
+			for i, line := range art {
+				rows[top+i] = spaces((w-columns)/2) + line
+			}
+		} else {
+			rows[3+space/2] = spaces((w-13)/2) + iris + "◌ ── ◈ ── ◌"
+		}
 	}
 	return rows, band + 2 + cursorRow, margin + 3 + cursorW
 }
@@ -564,9 +608,29 @@ func (s *screen) draw() {
 		if len(rows) == len(s.previous) && s.previous[i] == line {
 			continue
 		}
-		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K%s%s", i+1, line, reset)
+		if os.Getenv("NO_COLOR") != "" {
+			line = stripColor(line)
+			fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K%s", i+1, line)
+		} else {
+			fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K%s%s", i+1, line, reset)
+		}
 	}
 	s.previous = rows
 	fmt.Fprintf(&b, "\x1b[?7h\x1b[%d;%dH\x1b[?25h", y, x)
 	io.WriteString(s.h.out, b.String())
+}
+
+func stripColor(line string) string {
+	var plain strings.Builder
+	for {
+		before, after, found := strings.Cut(line, "\x1b[")
+		plain.WriteString(before)
+		if !found {
+			return plain.String()
+		}
+		_, line, found = strings.Cut(after, "m")
+		if !found {
+			return plain.String()
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +28,10 @@ func TestMain(m *testing.M) {
 
 func fakeCLI() {
 	args := os.Args[1:]
+	if args[0] == "usage" && slices.Contains(args, "--json") {
+		fmt.Println(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","model_ids":["new","old"],"buckets":[{"id":"weekly","window":"weekly","remaining_fraction":0.42},{"id":"unknown","window":"5h"}]}]}}}`)
+		return
+	}
 	switch os.Getenv("AI_HUB_TEST_BEHAVIOR") {
 	case "signed-out":
 		fmt.Println(`{"isAuthenticated":false,"loggedIn":false,"email":"old@example.test"}`)
@@ -61,6 +66,32 @@ func fakeCLI() {
 		return
 	}
 	if args[0] == "-p" && slices.Contains(args, "--input-format") {
+		if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "claude-image" {
+			var request struct {
+				Type    string
+				Message struct {
+					Role    string
+					Content []struct {
+						Type, Text string
+						Source     struct {
+							Type, Data string
+							MediaType  string `json:"media_type"`
+						}
+					}
+				}
+			}
+			if json.NewDecoder(os.Stdin).Decode(&request) != nil || request.Type != "user" || request.Message.Role != "user" || len(request.Message.Content) != 2 {
+				os.Exit(3)
+			}
+			prompt, image := request.Message.Content[0], request.Message.Content[1]
+			data, err := base64.StdEncoding.DecodeString(image.Source.Data)
+			if prompt.Type != "text" || prompt.Text != "Please review the attached files." || image.Type != "image" || image.Source.Type != "base64" || image.Source.MediaType != "image/png" || err != nil || attachmentMIME(data) != "image/png" {
+				os.Exit(3)
+			}
+			fmt.Println(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Image received"}]}}`)
+			fmt.Println(`{"type":"result","result":"Image received","session_id":"claude-id"}`)
+			return
+		}
 		if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "efforts" {
 			fmt.Println(`{"type":"control_response","response":{"response":{"models":[{"value":"sonnet","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}}}`)
 			return
@@ -134,6 +165,10 @@ func fakeCLI() {
 	}
 	model := "old"
 	effort := ""
+	mode := "default"
+	modeOption := func() fields {
+		return fields{"id": "mode", "category": "mode", "currentValue": mode, "options": []fields{{"name": "Default", "value": "default"}, {"name": "Plan", "value": "plan"}}}
+	}
 	if i := slices.Index(args, "--model"); i >= 0 && i+1 < len(args) {
 		model = args[i+1]
 	}
@@ -158,6 +193,10 @@ func fakeCLI() {
 			result["agentCapabilities"] = fields{"loadSession": true, "promptCapabilities": fields{"image": behavior == "image-reply"}}
 		case "account/read":
 			result["account"] = fields{"email": "work@example.org"}
+		case "account/rateLimits/read":
+			result["rateLimits"] = fields{"limitId": "codex", "primary": fields{"usedPercent": 25, "windowDurationMins": 300}}
+		case "collaborationMode/list":
+			result["data"] = []fields{{"mode": "default"}, {"mode": "plan"}}
 		case "model/list":
 			result["data"] = []fields{{"model": "one"}, {"model": "two"}}
 			if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "efforts" {
@@ -200,6 +239,31 @@ func fakeCLI() {
 				}
 				ev("item/completed", fields{"item": fields{"id": "action", "type": "commandExecution", "command": "go test ./...", "status": "completed", "aggregatedOutput": "tests passed"}})
 			}
+			if behavior == "codex-turn-plan" {
+				collaboration, _ := msg.Params["collaborationMode"].(map[string]any)
+				switch collaboration["mode"] {
+				case "plan":
+					enc.Encode(fields{"id": "question", "method": "item/tool/requestUserInput", "params": fields{
+						"threadId": "codex-app-thread", "turnId": "turn-1", "questions": []fields{{"id": "scope", "question": "Which scope?", "options": []fields{{"label": "Small", "description": "One file"}}}},
+					}})
+					var reply struct {
+						ID     string
+						Result struct {
+							Answers map[string]struct{ Answers []string }
+						}
+					}
+					if dec.Decode(&reply) != nil || reply.ID != "question" || !slices.Equal(reply.Result.Answers["scope"].Answers, []string{"Small"}) {
+						os.Exit(4)
+					}
+					ev("item/plan/delta", fields{"itemId": "plan", "delta": "Preliminary"})
+					ev("item/completed", fields{"item": fields{"id": "plan", "type": "plan", "text": "Final plan"}})
+					ev("turn/completed", fields{"turn": fields{"id": "turn-1", "status": "completed"}})
+					continue
+				case "default":
+				default:
+					os.Exit(4)
+				}
+			}
 			ev("item/agentMessage/delta", fields{"delta": "Result "})
 			ev("item/agentMessage/delta", fields{"delta": "ready"})
 			ev("turn/completed", fields{"turn": fields{"id": "turn-1", "status": "completed"}})
@@ -213,16 +277,29 @@ func fakeCLI() {
 				break
 			}
 			result["configOptions"] = []fields{{"id": "engine", "category": "model", "currentValue": "old", "options": []fields{{"value": "new"}}}}
+			if behavior == "agy-plan" {
+				result["configOptions"] = append(result["configOptions"].([]fields), modeOption())
+			}
 		case "session/set_config_option":
-			if msg.Params["configId"] == "budget" {
+			if msg.Params["configId"] == "mode" {
+				mode = msg.Params["value"].(string)
+				result["configOptions"] = []fields{modeOption()}
+			} else if msg.Params["configId"] == "budget" {
 				effort = msg.Params["value"].(string)
 			} else {
 				model = msg.Params["value"].(string)
 				if os.Getenv("AI_HUB_TEST_BEHAVIOR") == "efforts" {
 					result["configOptions"] = []fields{{"id": "budget", "category": "thought_level", "currentValue": "light", "options": []fields{{"value": "light"}, {"value": "deep"}}}}
 				}
+				if behavior == "agy-plan" {
+					result["configOptions"] = []fields{modeOption()}
+				}
 			}
 		case "session/prompt":
+			if behavior == "agy-plan" {
+				chunk("ACP " + mode)
+				break
+			}
 			if behavior == "image-reply" {
 				parts, _ := msg.Params["prompt"].([]any)
 				for _, part := range parts {
@@ -316,6 +393,7 @@ func sandbox(t *testing.T, agents ...string) store {
 		t.Setenv(k, tmp)
 	}
 	t.Setenv("AI_HUB_TEST_AGENT", "yes")
+	t.Setenv("AI_HUB_PROVIDER_ENV", "AI_HUB_TEST_AGENT,AI_HUB_TEST_BEHAVIOR")
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	return store{filepath.Join(tmp, "config"), tmp}
@@ -372,14 +450,14 @@ func TestThreeClaudeProfiles(t *testing.T) {
 	}
 }
 
-func TestAutomaticContextHandoff(t *testing.T) {
+func TestApprovedContextHandoff(t *testing.T) {
 	s := sandbox(t, "codex", "claude")
 	for _, dir := range []string{".claude", ".codex"} {
 		if err := os.Mkdir(filepath.Join(s.project, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h, log := runInput(t, s, "1", "1", "1", "first", "/claude", "1", "2", "review", "/codex", "1", "2", "continue", "/quit")
+	h, log := runInput(t, s, "1", "1", "1", "first", "/claude", "1", "2", "review", "4", "/codex", "1", "2", "continue", "4", "/quit")
 	if len(h.current.Turns) != 3 {
 		t.Fatal(log)
 	}
@@ -475,7 +553,7 @@ func TestBadReplyDoesNotEnterHistory(t *testing.T) {
 	for _, mode := range []string{"truncated", "failure"} {
 		t.Setenv("AI_HUB_TEST_BEHAVIOR", mode)
 		h, log := runInput(t, s, "hello", "/history", "/quit")
-		if len(h.current.Turns) != 0 || !strings.Contains(log, "Unable to continue") || !strings.Contains(log, "No saved chats") {
+		if len(h.current.Turns) != 0 || !strings.Contains(log, "Draft kept") || !strings.Contains(log, "No saved chats") {
 			t.Fatal(mode, log)
 		}
 	}

@@ -203,9 +203,11 @@ func TestLocalModelCache(t *testing.T) {
 }
 
 func TestComposer(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	for _, tc := range []struct{ keys, want string }{
-		{"/\x1b[B\r", "/effort"}, {"/ad\r", "/add-account"}, {"/m\t\r", "/model"},
+		{"/\x1b[B\r", "/effort"}, {"/ad\r", "/add-account"}, {"/m\t\r", "/model"}, {"/mode\r", "/mode"},
 		{"//model\r", "//model"}, {"Abd\x1b[Dc\r", "Abcd"},
+		{"keep\x03 writing\r", "keep writing"},
 		{"\x1b[200~first\nsecond\x1b[201~\r", "first\nsecond"},
 	} {
 		var out bytes.Buffer
@@ -267,7 +269,7 @@ func TestComposerWrapsWithinTerminal(t *testing.T) {
 func TestScreenSizes(t *testing.T) {
 	ansi := regexp.MustCompile("\x1b\\[[0-9;]*m")
 	h := &hub{ui: &ui{out: io.Discard}, cfg: settings{Profiles: []profile{{ID: "one", Agent: "codex", Label: "a-long-account-label"}}}, connected: map[string]bool{"one": true}, current: chat{Active: target{"one", "model", "medium"}}}
-	s := screen{h: h, art: emblem(), text: "/m", cursor: 2, menu: panel{title: "Commands", rows: h.commands()}}
+	s := screen{h: h, text: "/m", cursor: 2, menu: panel{title: "Commands", rows: h.commands()}}
 	for _, w := range []int{1, 20, 22, 25, 30, 35, 40, 65, 81, 150} {
 		for _, height := range []int{1, 8, 11, 20, 40} {
 			s.width = w

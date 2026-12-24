@@ -2,18 +2,24 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 const maxAttachmentBytes = 5 << 20
 const maxTextAttachmentBytes = 128 << 10
+
+var errImageUnsupported = errors.New("this session did not advertise image input")
 
 type attachment struct {
 	name, mime string
@@ -21,6 +27,73 @@ type attachment struct {
 }
 
 func (a attachment) image() bool { return a.mime != "text/plain" }
+
+func (a attachment) size() string {
+	if len(a.data) < 1024 {
+		return fmt.Sprintf("%d B", len(a.data))
+	}
+	return fmt.Sprintf("%.1f KiB", float64(len(a.data))/1024)
+}
+
+func (h *hub) pasteClipboardImage() {
+	if len(h.attachments) >= 4 {
+		h.print("Remove an attachment with /detach before adding another.\n")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var commands [][]string
+	switch runtime.GOOS {
+	case "darwin":
+		commands = [][]string{{"/usr/bin/osascript", "-l", "JavaScript", "-e", `ObjC.import('AppKit');
+var board = $.NSPasteboard.generalPasteboard;
+var data = board.dataForType('public.png');
+if (!data || data.isNil()) {
+  var image = $.NSImage.alloc.initWithPasteboard(board);
+  if (image && !image.isNil()) {
+    data = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation).representationUsingTypeProperties(4, $({}));
+  }
+}
+if (data && !data.isNil()) $.NSFileHandle.fileHandleWithStandardOutput.writeData(data);`}}
+	case "windows":
+		commands = [][]string{{"powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", `$image = Get-Clipboard -Format Image; if ($image) { $buffer = New-Object System.IO.MemoryStream; $image.Save($buffer, [System.Drawing.Imaging.ImageFormat]::Png); $stdout = [Console]::OpenStandardOutput(); $buffer.WriteTo($stdout); $stdout.Flush(); $buffer.Dispose() }`}}
+	case "linux":
+		commands = [][]string{{"wl-paste", "--no-newline", "--type", "image/png"}, {"xclip", "-selection", "clipboard", "-t", "image/png", "-o"}}
+	}
+	for _, args := range commands {
+		data := clipboardImage(ctx, args)
+		if len(data) > maxAttachmentBytes {
+			h.print("Clipboard image exceeds 5 MiB.\n")
+			return
+		}
+		if attachmentMIME(data) == "image/png" {
+			h.attachments = append(h.attachments, attachment{name: "Clipboard image.png", mime: "image/png", data: data})
+			h.print("Clipboard image attached.\n")
+			return
+		}
+	}
+	h.print("Clipboard image unavailable in this terminal. Save it as a file and use /attach.\n")
+}
+
+func clipboardImage(ctx context.Context, args []string) []byte {
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return nil
+	}
+	stop := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	defer stop()
+	data, err := io.ReadAll(io.LimitReader(stdout, maxAttachmentBytes+1))
+	if len(data) > maxAttachmentBytes {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return data
+	}
+	if cmd.Wait() != nil || err != nil {
+		return nil
+	}
+	return data
+}
 
 func attachmentPath(path, project string) string {
 	path = strings.TrimSpace(path)
@@ -140,7 +213,7 @@ func turnContent(prompt string, attachments []attachment, images bool) ([]fields
 			continue
 		}
 		if !images {
-			return nil, errors.New("this session did not advertise image input. Switch models or use /detach")
+			return nil, errImageUnsupported
 		}
 		blocks = append(blocks, fields{"type": "image", "mimeType": a.mime, "data": base64.StdEncoding.EncodeToString(a.data)})
 	}

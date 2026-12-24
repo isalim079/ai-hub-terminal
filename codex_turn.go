@@ -17,6 +17,8 @@ type codexTurn struct {
 	completed bool
 	status    string
 	failure   string
+	plan      string
+	clarify   func(codexQuestion) string
 	items     map[string]json.RawMessage
 }
 
@@ -26,13 +28,34 @@ func (p profile) sendCodex(ctx context.Context, c chat, q string, opts turnOptio
 		return "", thread{}, false, err
 	}
 	defer r.close()
-	if err = r.call("initialize", fields{"clientInfo": fields{"name": "ai_hub", "title": "AI Hub Terminal", "version": version}}, nil); err != nil {
+	mode := c.requestedMode(p.ID)
+	init := fields{"clientInfo": fields{"name": "ai_hub", "title": "AI Hub Terminal", "version": version}}
+	if mode != "" {
+		init["capabilities"] = fields{"experimentalApi": true}
+	}
+	if err = r.call("initialize", init, nil); err != nil {
 		return "", thread{}, false, err
 	}
 	if err = r.enc.Encode(fields{"method": "initialized"}); err != nil {
 		return "", thread{}, false, err
 	}
+	if mode != "" {
+		var presets struct{ Data []struct{ Mode string } }
+		if err = r.call("collaborationMode/list", nil, &presets); err != nil {
+			return "", thread{}, false, errModeUnavailable
+		}
+		found := false
+		for _, preset := range presets.Data {
+			found = found || preset.Mode == mode
+		}
+		if !found {
+			return "", thread{}, false, errModeUnavailable
+		}
+	}
 	last := c.Threads[p.ID]
+	if last.ID == "" {
+		last.Seen = 0
+	}
 	method := "thread/start"
 	params := fields{"cwd": c.Project, "model": c.Active.Model}
 	if last.ID != "" {
@@ -41,27 +64,44 @@ func (p profile) sendCodex(ctx context.Context, c chat, q string, opts turnOptio
 	}
 	var result struct{ Thread struct{ ID string } }
 	if err = r.call(method, params, &result); err != nil {
+		if method == "thread/resume" {
+			var rejected providerRPCError
+			if errors.As(err, &rejected) {
+				return "", thread{}, false, errSessionLost
+			}
+		}
 		return "", thread{}, false, err
 	}
 	if result.Thread.ID == "" {
 		return "", thread{}, false, errors.New("Codex returned no thread ID")
 	}
 
-	textBlocks, err := codexInput(c.prompt(q, last.Seen), opts.attachments)
+	prompt, err := opts.prompt(c, q, last.Seen)
+	if err != nil {
+		return "", thread{}, false, err
+	}
+	textBlocks, err := codexInput(prompt, opts.attachments)
 	if err != nil {
 		return "", thread{}, false, err
 	}
 	defer textBlocks.cleanup()
-	progress := codexTurn{rpc: r, threadID: result.Thread.ID, items: map[string]json.RawMessage{}}
+	progress := codexTurn{rpc: r, threadID: result.Thread.ID, items: map[string]json.RawMessage{}, clarify: opts.clarify}
 	r.show, r.approve, r.onEvent, r.activity = opts.show, opts.approve, progress.event, opts.activity
 	params = fields{"threadId": progress.threadID, "input": textBlocks.blocks, "model": c.Active.Model, "cwd": c.Project}
 	if c.Active.Effort != "" {
 		params["effort"] = c.Active.Effort
 	}
+	if mode != "" {
+		settings := fields{"model": c.Active.Model, "developer_instructions": nil}
+		if c.Active.Effort != "" {
+			settings["reasoning_effort"] = c.Active.Effort
+		}
+		params["collaborationMode"] = fields{"mode": mode, "settings": settings}
+	}
 	var started struct{ Turn struct{ ID string } }
 	// Once turn/start is sent, a transport error cannot prove the turn never ran.
 	if err := r.call("turn/start", params, &started); err != nil {
-		return "", thread{}, true, usageError(err.Error(), !r.toolActivity && r.text.Len() == 0)
+		return "", thread{}, true, promptFailure(err, !r.toolActivity && r.text.Len() == 0)
 	}
 	progress.turnID = started.Turn.ID
 	for !progress.completed {
@@ -70,15 +110,15 @@ func (p profile) sendCodex(ctx context.Context, c chat, q string, opts turnOptio
 			if ctx.Err() != nil {
 				return "", thread{}, true, ctx.Err()
 			}
-			return "", thread{}, true, errors.New("Codex closed before completing this turn")
+			return "", thread{}, true, errDeliveryUncertain
 		}
 		handled, err := progress.event(event)
 		if err != nil {
-			return "", thread{}, true, err
+			return "", thread{}, true, errDeliveryUncertain
 		}
 		if !handled && event.Method != "" && event.ID != nil {
 			if err = r.unsupported(event.ID); err != nil {
-				return "", thread{}, true, err
+				return "", thread{}, true, errDeliveryUncertain
 			}
 		}
 	}
@@ -86,8 +126,14 @@ func (p profile) sendCodex(ctx context.Context, c chat, q string, opts turnOptio
 	case "interrupted", "cancelled":
 		return "", thread{}, true, context.Canceled
 	case "completed":
+		if progress.plan != "" {
+			if r.text.Len() > 0 {
+				r.emit("\n\n")
+			}
+			r.emit(progress.plan)
+		}
 		if r.text.Len() > 0 {
-			return r.text.String(), thread{ID: progress.threadID, ReportedEffort: c.Active.Effort}, true, nil
+			return r.text.String(), thread{ID: progress.threadID, ReportedEffort: c.Active.Effort, Mode: mode}, true, nil
 		}
 	}
 	if progress.failure == "" {
@@ -161,6 +207,10 @@ func (c *codexTurn) event(ev rpcEvent) (bool, error) {
 			break
 		}
 		switch item.Type {
+		case "plan":
+			if ev.Method == "item/completed" {
+				c.plan = item.Text
+			}
 		case "agentMessage":
 			if ev.Method == "item/completed" && r.text.Len() == 0 {
 				r.emit(item.Text)
@@ -194,6 +244,23 @@ func (c *codexTurn) event(ev rpcEvent) (bool, error) {
 		}
 	case "item/agentMessage/delta":
 		r.emit(data.Delta)
+	case "item/plan/delta":
+		r.report(toolActivity{ID: data.ItemID, Title: "Preparing plan", Status: "in_progress"})
+	case "item/tool/requestUserInput":
+		if ev.ID == nil {
+			break
+		}
+		r.toolActivity = true
+		var request struct{ Questions []codexQuestion }
+		answers := map[string]fields{}
+		if c.clarify != nil && json.Unmarshal(ev.Params, &request) == nil {
+			for _, question := range request.Questions {
+				if answer := c.clarify(question); answer != "" {
+					answers[question.ID] = fields{"answers": []string{answer}}
+				}
+			}
+		}
+		return true, r.enc.Encode(fields{"id": ev.ID, "result": fields{"answers": answers}})
 	case "turn/completed":
 		if c.turnID != "" && data.Turn.ID != c.turnID {
 			break

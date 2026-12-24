@@ -37,9 +37,9 @@ Open AI Hub in a project you trust. It checks sign-ins in the background. A CLI 
 2. Press **Enter** to select the model. If it reports reasoning options, choose a level in the next menu.
 3. Your first selection becomes the default. Type your message and press **Enter** to send.
 
-Type `/` for commands. Press **Esc** to go back from a picker. While the model works, an animated status appears below your message. Press **Ctrl+C** to cancel.
+Type `/` for commands. Press **Esc** to go back from a picker. While the model works, a status appears below your message. Press **Ctrl+C** to cancel the turn and keep the draft. Use **PgUp**, **PgDn**, or **End** to review the conversation. Use `ai-hub --plain` for ordinary terminal scrollback, or set `NO_COLOR` to turn off color in the full-screen view.
 
-If the provider reports a usage limit before replying or running a tool, AI Hub tries the next connected model with confirmed `medium` effort. It checks the current account first, then other connected accounts. A successful fallback becomes the active model for the chat. A message with explicit attachments stays with the selected provider so files are never sent to another provider automatically.
+If the provider confirms a usage limit before replying or running a tool, AI Hub checks for the next model with confirmed `medium` effort on the current account. Sending to another account requires confirmation. A successful fallback becomes the active model for the chat. Messages with attachments stay with the account you selected. If delivery is uncertain, AI Hub keeps the draft so you can check the provider session or project before retrying.
 
 Long drafts wrap as you type. Use **Alt+Enter** to insert a newline, or **Shift+Enter** if your terminal forwards it. Pasting keeps the text in your draft until you press **Enter**. A paste over 1,000 characters appears as a single placeholder. Move just past it and press **Backspace** to remove the whole block.
 
@@ -49,7 +49,15 @@ When Codex App Server, Copilot, or another ACP provider asks to run a tool, AI H
 
 Use `/attach path/to/file` or paste an existing image path. Image and text attachments appear above the composer. Press **Ctrl+O** to switch models while keeping the draft, or **Ctrl+R** to remove an attachment. Each draft accepts up to four files. Images are limited to 5 MiB each and UTF-8 text files to 128 KiB each.
 
-Image uploads use Codex App Server or ACP providers that advertise image input. Claude print mode supports text attachments in this build. AI Hub sends attachments only on the current turn and leaves the original attachment payload out of its saved history. The receiving provider may retain the files or text in its own session.
+Use `/paste-image` to attach a screenshot already on the clipboard. This uses the macOS or Windows clipboard, or `wl-paste` or `xclip` on Linux. If clipboard access is unavailable, save the screenshot and use `/attach`.
+
+Press **Enter** to send the attachments with your message. You can also send them with an empty composer. Image uploads work with Codex App Server, Claude Code, and ACP providers that advertise image input. The transcript and saved history show attachment filenames. AI Hub sends attachment contents on the current turn, and the receiving provider may retain them in its own session.
+
+## Plan work and check quota
+
+With a compatible Codex or Antigravity CLI, open `/mode` or press **Shift+Tab** and choose **Plan**. AI Hub uses the provider's planning mode. Review the plan, choose **Default**, then send an implementation request when ready. The choice is saved per account in the chat.
+
+Use `/usage` to read the active account's provider-reported quota. Codex and Antigravity may report shared limits, several reset windows, or no quota data for a particular account. The footer shows recent quota only when a reported limit can be associated with the active model or account.
 
 ## Chat commands
 
@@ -61,10 +69,15 @@ Image uploads use Codex App Server or ACP providers that advertise image input. 
 | `/default` | Save the current choice or select a different default. |
 | `/new` | Start a fresh conversation with the saved default. |
 | `/history` | Restore a saved AI Hub conversation in this folder. |
+| `/delete-chat` | Choose and delete a local AI Hub conversation. |
+| `/restart-thread` | Start a new provider session within the current AI Hub conversation. |
+| `/mode` | Choose native Default or Plan mode where supported. |
+| `/usage` | Read the active account's remaining provider quota. |
 | `/add-account` | See supported CLIs, sign in or link an existing profile. |
 | `/accounts` | Review connected accounts or rename a Codex or Claude profile. |
 | `/refresh` | Check for newly installed CLIs, changed logins and models. |
 | `/attach`, `/detach` | Add or remove a file in the current draft. |
+| `/paste-image` | Attach an image from the system clipboard. |
 | `/diff` | Review staged and unstaged Git changes. |
 | `/tools` | Inspect recent tool actions and output from the open chat. |
 | `/doctor` | Check installed versions, sign-in status and model availability. |
@@ -76,7 +89,7 @@ For each additional Claude or Codex account, use `/add-account`, choose the CLI,
 
 AI Hub looks for `~/.codex`, `~/.claude`, folders such as `~/.codex-second` and `~/.claude-work`, and the configured `CODEX_HOME` and `CLAUDE_CONFIG_DIR` paths. Discovered profiles start with a folder label. When you open their model menu, AI Hub uses the email reported by the CLI if available. You can set your own label in `/accounts`.
 
-Sign-in runs through the provider’s CLI. AI Hub sets [CODEX_HOME](https://developers.openai.com/codex/auth) or [CLAUDE_CONFIG_DIR](https://code.claude.com/docs/en/env-vars) for the selected process and clears common API key overrides for that CLI. Your shell’s environment stays unchanged. Labels are for display. An external login change, shared credential store or managed provider configuration can change the identity behind a profile.
+Sign-in runs through the provider’s CLI. AI Hub sets the selected Codex or Claude configuration directory, excludes common authentication overrides for those profiles, and passes a limited set of shell variables to provider subprocesses. For a managed setup that needs additional variables, add their names to a profile’s `PassEnv` list in `settings.json`, or set `AI_HUB_PROVIDER_ENV` to a comma-separated list of names for the current AI Hub process. Keep values in your shell or credential manager. Labels are for display. An external login change, shared credential store or managed provider configuration can change the identity behind a profile. [Codex authentication](https://developers.openai.com/codex/auth) · [Claude environment variables](https://code.claude.com/docs/en/env-vars)
 
 ## Where the models come from
 
@@ -99,9 +112,9 @@ If you signed in to GitHub Copilot inside OpenCode, look for those models under 
 
 Opening AI Hub or typing `/new` starts an empty chat with your default model. To continue a saved chat with its previous model and reasoning level, choose it from `/history` in the same project.
 
-AI Hub stores its own conversation and tracks each account’s session ID. Providers that support resuming can pick up their original thread. When switching accounts, AI Hub automatically passes along recent chat text that the destination has yet to see. The shared text is capped at 12,000 characters. Tool state and provider-specific context stay with their respective sessions. Chats started directly inside a provider’s interface remain in that provider’s history.
+AI Hub stores its own conversation and tracks each account’s session ID. Providers that support resuming can pick up their original thread. When a turn needs to replay earlier chat text, AI Hub offers a preview and asks whether to share it, send without it, or cancel. The recent excerpt is capped at 12,000 characters. Tool state and provider-specific context stay with their respective sessions. Chats started directly inside a provider’s interface remain in that provider’s history.
 
-Settings, completed turns and profile labels are stored locally as JSON. New profiles created through AI Hub may include credentials managed by the provider.
+Settings, completed turns and profile labels are stored locally as JSON. Run `ai-hub --no-history` to skip writing local transcripts for that run, or use `/delete-chat` to remove an existing local transcript. Manage any retained provider copy through that provider. New profiles created through AI Hub may include credentials managed by the provider.
 
 | System | Default AI Hub folder |
 | --- | --- |

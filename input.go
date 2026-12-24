@@ -11,7 +11,18 @@ func (h *hub) compose() string {
 	if h.screen != nil {
 		return h.screen.edit("Message AI Hub   ·   / for commands", true)
 	}
-	return h.ask("\n" + clean(h.cfg.describe(h.current.Active)) + "  › ")
+	label := "\n" + clean(h.cfg.describe(h.current.Active))
+	if h.current.Modes[h.current.Active.Profile] == "plan" {
+		label += " · Plan"
+	}
+	if h.draftRetry != "" {
+		label += " · Enter to retry draft or type a new message"
+	}
+	message := h.ask(label + "  › ")
+	if message == "" && !h.done {
+		return h.draftRetry
+	}
+	return message
 }
 
 func (h *hub) commands() []row {
@@ -27,7 +38,12 @@ func (h *hub) commands() []row {
 		{"/default", "Choose a default for new chats"}, {"/new", "Start a fresh conversation"},
 		{"/refresh", "Check sign-ins and reload available models"},
 		{"/attach", "Attach an image or text file"},
+		{"/paste-image", "Attach an image from the clipboard"},
 		{"/detach", "Remove an attachment"},
+		{"/mode", "Choose Default or Plan mode"},
+		{"/usage", "Check remaining provider quota"},
+		{"/delete-chat", "Delete a saved local chat"},
+		{"/restart-thread", "Start a new session for the active account"},
 		{"/diff", "Review staged and unstaged changes"},
 		{"/doctor", "Check provider versions and availability"},
 		{"/tools", "Review recent tool activity"},
@@ -41,16 +57,18 @@ func (h *hub) commands() []row {
 }
 func matches(list []row, q string, slash bool) []row {
 	q = strings.ToLower(q)
-	var exact, other []row
+	var exact, prefix, other []row
 	for _, item := range list {
 		text := strings.ToLower(item.label)
-		if strings.HasPrefix(text, q) {
+		if text == q {
 			exact = append(exact, item)
+		} else if strings.HasPrefix(text, q) {
+			prefix = append(prefix, item)
 		} else if !slash && (strings.Contains(text, q) || strings.Contains(strings.ToLower(item.detail), q)) {
 			other = append(other, item)
 		}
 	}
-	return append(exact, other...)
+	return append(append(exact, prefix...), other...)
 }
 
 const (
@@ -68,6 +86,7 @@ const (
 	kEOF
 	kIgnore
 	kNewline
+	kBackTab
 )
 
 func (s *screen) key() rune {
@@ -123,6 +142,8 @@ func (s *screen) key() rune {
 		return kPageUp
 	case "6~":
 		return kPageDown
+	case "Z":
+		return kBackTab
 	case "13;2u", "13;2:1u", "27;2;13~":
 		return kNewline
 	case "200~":
@@ -136,34 +157,44 @@ func (s *screen) key() rune {
 // Only one read is outstanding. Hand the terminal to native sign-in flows
 // after the submitting key has been consumed, with no competing stdin reader.
 func (s *screen) next(update func()) rune {
-	if s.h.in.Buffered() > 0 {
+	if s.keyRead == nil && s.h.in.Buffered() > 0 {
 		return s.key()
 	}
-	ch := make(chan rune, 1)
-	go func() { ch <- s.key() }()
+	ch := s.readKey()
 	ticker := time.NewTicker(125 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case key := <-ch:
+			s.keyRead = nil
 			return key
 		case <-ticker.C:
+			if s.emblemVisible {
+				s.emblemStep = (s.emblemStep + 1) % emblemFrames
+			}
 		case <-s.h.changed:
 		}
-		w, h := termSize()
+		resized := s.resize()
 		before, loading := s.h.remaining, len(s.h.fetching)
 		s.h.collect(false)
-		if w != s.width || h != s.height || before != s.h.remaining || loading != len(s.h.fetching) {
-			if w != s.width || h != s.height {
-				s.previous = nil
-			}
-			s.width, s.height = w, h
+		if resized || before != s.h.remaining || loading != len(s.h.fetching) {
 			if update != nil {
 				update()
 			}
 			s.draw()
+		} else if s.emblemVisible {
+			s.draw()
 		}
 	}
+}
+
+func (s *screen) readKey() <-chan rune {
+	if s.keyRead == nil {
+		ch := make(chan rune, 1)
+		s.keyRead = ch
+		go func() { ch <- s.key() }()
+	}
+	return s.keyRead
 }
 
 // After the opening marker, read the payload as data until the closing
@@ -286,7 +317,13 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			pos = max(0, slices.Index(options, selected))
 			s.menu = panel{title: title, rows: options, pos: pos, picker: picker}
 		}
-		key := s.next(refreshChoices)
+		var key rune
+		if main && len(s.pendingKeys) > 0 {
+			key = s.pendingKeys[0]
+			s.pendingKeys = s.pendingKeys[1:]
+		} else {
+			key = s.next(refreshChoices)
+		}
 		if key == kEOF {
 			s.h.done = true
 			return "", -1
@@ -317,7 +354,12 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			continue
 		}
 		switch key {
-		case 3, 4, 27:
+		case 3:
+			if main {
+				continue
+			}
+			return "", -1
+		case 4, 27:
 			if main && len(value) > 0 {
 				value = nil
 				pasted = false
@@ -401,12 +443,18 @@ func (s *screen) input(prompt string, items []row, main bool) (string, int) {
 			}
 			continue
 		case 15, 18:
-			if main && len(s.h.attachments) > 0 {
+			if main && (key == 15 || len(s.h.attachments) > 0) {
 				s.h.draftRetry = s.expandDraft(value)
 				if key == 15 {
 					return "/model", -1
 				}
 				return "/detach", -1
+			}
+			continue
+		case kBackTab:
+			if main {
+				s.h.draftRetry = s.expandDraft(value)
+				return "/mode", -1
 			}
 			continue
 		case kNewline:

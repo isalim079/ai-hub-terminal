@@ -8,6 +8,7 @@ import (
 type permissionOption struct{ OptionID, Kind string }
 
 type permissionRequest struct {
+	local    func() string
 	ToolCall struct {
 		Kind, Title string
 		RawInput    json.RawMessage
@@ -30,6 +31,9 @@ func (request permissionRequest) option(kind string) string {
 }
 
 func (h *hub) choosePermission(request permissionRequest) string {
+	if request.local != nil {
+		return request.local()
+	}
 	allow := request.option("allow_once")
 	reject := request.option("reject_once")
 	if allow == "" {

@@ -135,7 +135,7 @@ func (r *rpc) call(method string, params fields, dst any) error {
 			continue
 		}
 		if ev.Error != nil {
-			return errors.New(ev.Error.Message)
+			return providerRPCError{message: ev.Error.Message}
 		}
 		if dst == nil {
 			return nil
@@ -178,6 +178,7 @@ func (r *rpc) sessionUpdate(params json.RawMessage) {
 			SessionUpdate             string
 			ToolCallID, Title, Status string
 			RawOutput                 json.RawMessage
+			Entries                   []struct{ Content, Status string }
 			ConfigOptions             json.RawMessage
 			Content                   json.RawMessage
 		}
@@ -194,6 +195,13 @@ func (r *rpc) sessionUpdate(params json.RawMessage) {
 		}
 	case "agent_message_chunk":
 		r.appendMessage(update.Content)
+	case "plan":
+		for _, entry := range update.Entries {
+			if entry.Status == "in_progress" {
+				r.report(toolActivity{Title: entry.Content, Status: entry.Status})
+				break
+			}
+		}
 	default:
 		if strings.HasPrefix(update.SessionUpdate, "tool_call") {
 			r.toolActivity = true
@@ -325,6 +333,23 @@ type turnOptions struct {
 	attachments []attachment
 	interactive bool
 	activity    func(toolActivity)
+	history     func(string) string
+	clarify     func(codexQuestion) string
+}
+
+func (opts turnOptions) prompt(c chat, q string, seen int) (string, error) {
+	prefix := c.prompt("", seen)
+	if prefix == "" || opts.history == nil {
+		return prefix + q, nil
+	}
+	switch opts.history(prefix) {
+	case "share":
+		return prefix + q, nil
+	case "skip":
+		return q, nil
+	default:
+		return "", context.Canceled
+	}
 }
 
 func (p profile) send(ctx context.Context, c chat, q string, show func(string), approval ...func(permissionRequest) string) (string, thread, error) {
@@ -336,27 +361,34 @@ func (p profile) send(ctx context.Context, c chat, q string, show func(string), 
 }
 
 func (p profile) sendTurn(ctx context.Context, c chat, q string, opts turnOptions) (string, thread, error) {
+	if q == "" && len(opts.attachments) > 0 {
+		q = "Please review the attached files."
+	}
 	t := c.Threads[p.ID]
 	if t.ID == "" {
 		t.Seen = 0
 	}
 	model := c.Active.Model
-	if p.Agent == "codex" && (opts.interactive || len(opts.attachments) > 0) {
+	mode := c.requestedMode(p.ID)
+	if mode == "plan" && !p.supportsPlan() {
+		return "", thread{}, errors.New("Plan mode is unavailable. Use /mode or select a supported provider")
+	}
+	if p.Agent == "codex" && (opts.interactive || len(opts.attachments) > 0 || mode != "") {
 		text, th, started, err := p.sendCodex(ctx, c, q, opts)
-		if err == nil || started || len(opts.attachments) > 0 || ctx.Err() != nil {
+		if err == nil || started || len(opts.attachments) > 0 || mode != "" || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, errSessionLost) {
 			return text, th, err
 		}
 	}
 	if p.Agent == "codex" || p.Agent == "claude" {
-		blocks, err := turnContent(c.prompt(q, t.Seen), opts.attachments, false)
+		prompt, err := opts.prompt(c, q, t.Seen)
 		if err != nil {
 			return "", thread{}, err
 		}
-		var prompt []string
-		for _, block := range blocks {
-			prompt = append(prompt, block["text"].(string))
+		blocks, err := turnContent(prompt, opts.attachments, p.Agent == "claude")
+		if err != nil {
+			return "", thread{}, err
 		}
-		text, id, err := p.native(ctx, model, c.Active.Effort, strings.Join(prompt, "\n\n"), t.ID)
+		text, id, err := p.native(ctx, model, c.Active.Effort, blocks, t.ID)
 		if err == nil && opts.show != nil {
 			opts.show(text)
 		}
@@ -382,6 +414,9 @@ func (p profile) sendTurn(ctx context.Context, c chat, q string, opts turnOption
 	defer r.close()
 	a, resumed, err := r.openSession(c.Project, t.ID)
 	if err != nil {
+		if resumed {
+			return "", thread{}, errSessionLost
+		}
 		return "", thread{}, err
 	}
 	if !resumed {
@@ -401,17 +436,26 @@ func (p profile) sendTurn(ctx context.Context, c chat, q string, opts turnOption
 	r.show = opts.show
 	r.activity = opts.activity
 	r.approve = opts.approve
-	blocks, err := turnContent(c.prompt(q, t.Seen), opts.attachments, r.images)
+	prompt, err := opts.prompt(c, q, t.Seen)
 	if err != nil {
 		return "", thread{}, err
+	}
+	blocks, err := turnContent(prompt, opts.attachments, r.images)
+	if err != nil {
+		return "", thread{}, err
+	}
+	if p.Agent == "agy" {
+		if err = r.setMode(&a, mode); err != nil {
+			return "", thread{}, err
+		}
 	}
 	req := fields{"sessionId": a.SessionID, "prompt": blocks}
 	var result struct{ StopReason string }
 	if err = r.call("session/prompt", req, &result); err != nil {
-		return "", thread{}, usageError(err.Error(), !r.toolActivity && r.text.Len() == 0)
+		return "", thread{}, promptFailure(err, !r.toolActivity && r.text.Len() == 0)
 	}
 	if r.permissionDenied && r.text.Len() == 0 {
-		return "", thread{}, errors.New("the tool action was declined before the agent could reply")
+		return "", thread{}, errToolDeclined
 	}
 	if result.StopReason == "cancelled" {
 		return "", thread{}, context.Canceled
@@ -423,5 +467,5 @@ func (p profile) sendTurn(ctx context.Context, c chat, q string, opts turnOption
 		a.ConfigOptions = r.options
 	}
 	_, _, effort := a.effort()
-	return r.text.String(), thread{ID: a.SessionID, Seen: len(c.Turns) + 1, ReportedEffort: effort}, nil
+	return r.text.String(), thread{ID: a.SessionID, Seen: len(c.Turns) + 1, ReportedEffort: effort, Mode: mode}, nil
 }

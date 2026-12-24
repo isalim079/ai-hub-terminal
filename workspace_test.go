@@ -26,17 +26,21 @@ func TestAttachmentDraftAndProviderDelivery(t *testing.T) {
 	}
 	file.Close()
 
-	for _, behavior := range []string{"image-reply", "codex-turn-image", "no-image"} {
+	for _, behavior := range []string{"image-reply", "codex-turn-image", "claude-image", "no-image"} {
 		t.Run(behavior, func(t *testing.T) {
 			agent := "copilot"
-			if behavior == "codex-turn-image" {
+			question := "What's in this?"
+			switch behavior {
+			case "codex-turn-image":
 				agent = "codex"
+			case "claude-image":
+				agent, question = "claude", ""
 			}
 			s := sandbox(t, agent)
 			t.Setenv("AI_HUB_TEST_BEHAVIOR", behavior)
 			p := profile{ID: "work", Agent: agent, Home: s.project}
 			h := &hub{
-				ui:        &ui{out: io.Discard, in: bufio.NewReader(strings.NewReader("\x1b[200~" + pngPath + "\x1b[201~What's in this?\r"))},
+				ui:        &ui{out: io.Discard, in: bufio.NewReader(strings.NewReader("\x1b[200~" + pngPath + "\x1b[201~" + question + "\r"))},
 				disk:      s,
 				cfg:       settings{Profiles: []profile{p}, Default: target{Profile: "work", Model: "auto"}},
 				connected: map[string]bool{"work": true},
@@ -44,7 +48,7 @@ func TestAttachmentDraftAndProviderDelivery(t *testing.T) {
 			h.screen = &screen{h: h, width: 100, height: 28}
 			h.fresh()
 			q := h.compose()
-			if q != "What's in this?" || len(h.attachments) != 1 || h.attachments[0].name != "Mixed Case.png" {
+			if q != question || h.done || len(h.attachments) != 1 || h.attachments[0].name != "Mixed Case.png" {
 				t.Fatal("the pasted image path should become an attachment")
 			}
 			if err := h.reply(q); err != nil {
@@ -65,6 +69,13 @@ func TestAttachmentDraftAndProviderDelivery(t *testing.T) {
 			}
 			if h.current.Turns[0].Answer != want {
 				t.Fatalf("unexpected reply: %s", h.current.Turns[0].Answer)
+			}
+			saved, err := s.restore(h.current.ID)
+			if err != nil || len(saved.Turns) != 1 || len(saved.Turns[0].Attachments) != 1 || saved.Turns[0].Attachments[0] != "Mixed Case.png" {
+				t.Fatalf("attachment filename missing from saved turn: %v", err)
+			}
+			if !strings.Contains(strings.Join(h.screen.log, "\n"), "[Mixed Case.png]") {
+				t.Fatal("attachment filename missing from transcript")
 			}
 		})
 	}
@@ -129,7 +140,7 @@ func TestQuotaFallbackKeepsBackupThreadSeparate(t *testing.T) {
 	main := profile{ID: "main", Agent: "codex", Home: s.project}
 	backup := profile{ID: "backup", Agent: "codex", Home: s.project}
 	h := &hub{
-		ui:        &ui{out: io.Discard},
+		ui:        &ui{out: io.Discard, in: bufio.NewReader(strings.NewReader("2\n"))},
 		disk:      s,
 		cfg:       settings{Profiles: []profile{main, backup}, Default: target{Profile: main.ID, Model: "limited"}},
 		connected: map[string]bool{main.ID: true, backup.ID: true},

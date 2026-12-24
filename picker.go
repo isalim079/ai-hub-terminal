@@ -87,7 +87,7 @@ func (h *hub) lookup(p profile) catalogue {
 	list, email, err := p.catalogue(h.disk.project)
 	h.progress("")
 	if err != nil {
-		h.print("Model list unavailable. %s\n", clean(err.Error()))
+		h.print("Model list unavailable. Run /doctor to check the account and CLI.\n")
 	}
 	if email != "" && p.AutoLabel && email != p.Label {
 		p.Label = email

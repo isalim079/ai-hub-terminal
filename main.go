@@ -17,6 +17,11 @@ const help = `
   /default    Choose what new chats start with
   /new        Start a clean chat using the default
   /history    Restore an AI Hub chat in this folder
+  /delete-chat   Delete a saved local chat
+  /restart-thread   Start a new provider session in this chat
+  /mode      Choose Default or Plan mode
+  /usage     Check remaining provider quota
+  /paste-image   Attach an image from the clipboard
   /add-account   Sign in through a provider or link a profile
   /accounts   View connected accounts and change labels
   /effort     Change reasoning effort for the current model
@@ -38,6 +43,8 @@ type hub struct {
 	disk             store
 	cfg              settings
 	current          chat
+	noHistory        bool
+	quota            quotaSnapshot
 	models           map[string]catalogue
 	connected        map[string]bool
 	discoveryNotes   map[string]string
@@ -55,21 +62,28 @@ type hub struct {
 }
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
+	u := terminal()
+	noHistory := false
+	for _, arg := range os.Args[1:] {
+		switch arg {
 		case "--help", "-h":
-			fmt.Print("Run ai-hub in a project folder.\n", help)
+			fmt.Print("Usage: ai-hub [--plain] [--no-history]\n", help)
+			return
 		case "--version":
 			fmt.Println("ai-hub", version)
+			return
+		case "--plain":
+			u.interactive = false
+		case "--no-history":
+			noHistory = true
 		default:
 			fmt.Fprintln(os.Stderr, "Run ai-hub without arguments, or use --help.")
 			os.Exit(2)
 		}
-		return
 	}
 	disk, err := location()
 	if err == nil {
-		err = (&hub{ui: terminal(), disk: disk}).run()
+		err = (&hub{ui: u, disk: disk, noHistory: noHistory}).run()
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "AI Hub:", clean(err.Error()))
@@ -132,7 +146,7 @@ func (h *hub) run() error {
 	for !h.done {
 		h.collect(false)
 		message := h.compose()
-		if message == "" {
+		if message == "" && (h.done || len(h.attachments) == 0) {
 			continue
 		}
 		if strings.HasPrefix(message, "/") && !strings.HasPrefix(message, "//") {
@@ -163,6 +177,20 @@ func (h *hub) command(command string) error {
 		return nil
 	}
 	switch strings.ToLower(command) {
+	case "/mode":
+		return h.chooseMode()
+	case "/usage", "/quota":
+		h.showUsage()
+	case "/delete-chat":
+		h.manageHistory(true)
+	case "/restart-thread":
+		id := h.current.Active.Profile
+		if h.current.Threads[id].ID != "" && h.pick("Start a new provider session for this account?", []string{"Keep current session", "Start new session"}) == 1 {
+			delete(h.current.Threads, id)
+			return h.saveChat()
+		}
+	case "/paste-image":
+		h.pasteClipboardImage()
 	case "/attach":
 		if path := h.ask("Path to an image or text file"); path != "" {
 			h.addAttachment(path)
@@ -180,6 +208,7 @@ func (h *hub) command(command string) error {
 	case "/help", "/":
 		h.print("%s", help)
 	case "/refresh":
+		h.quota = quotaSnapshot{}
 		if err := h.refresh(); err != nil {
 			return err
 		}
@@ -204,7 +233,7 @@ func (h *hub) command(command string) error {
 			return h.saveChat()
 		}
 	case "/history", "/resume":
-		h.history()
+		h.manageHistory(false)
 	case "/account", "/accounts":
 		return h.accounts()
 	case "/default":
@@ -246,6 +275,9 @@ func (h *hub) command(command string) error {
 		}
 		t, ok := h.selectModel(key)
 		if ok {
+			if h.current.Active.Profile != t.Profile {
+				h.quota = quotaSnapshot{}
+			}
 			h.current.Active = t
 			if h.cfg.Default.Profile == "" {
 				h.cfg.Default = t
@@ -262,7 +294,7 @@ func (h *hub) command(command string) error {
 	return nil
 }
 
-func (h *hub) history() {
+func (h *hub) manageHistory(remove bool) {
 	chats, err := h.disk.history()
 	if err != nil {
 		h.print("History: %s\n", clean(err.Error()))
@@ -275,7 +307,11 @@ func (h *hub) history() {
 	for _, c := range chats {
 		rows = append(rows, fmt.Sprintf("%s  %s  ·  %s", c.Updated.Local().Format("Jan 02 15:04"), short(c.Title, 24), h.cfg.describe(c.Active)))
 	}
-	i := h.pick("History · newest first", rows)
+	title := "History · newest first"
+	if remove {
+		title = "Delete a local chat"
+	}
+	i := h.pick(title, rows)
 	if i < 0 {
 		return
 	}
@@ -284,33 +320,49 @@ func (h *hub) history() {
 		h.print("Could not open chat: %s\n", clean(err.Error()))
 		return
 	}
-	h.showChat(c)
+	if !remove {
+		h.showChat(c)
+		return
+	}
+	if h.pick("Delete this local chat? Provider history is managed separately.", []string{"Keep chat", "Delete local chat"}) != 1 {
+		return
+	}
+	if err := h.disk.deleteChat(c); err != nil {
+		h.print("Could not delete the local chat. It may have changed.\n")
+		return
+	}
+	if c.ID == h.current.ID {
+		h.fresh()
+		h.clearLog()
+	}
+	h.print("Local chat deleted.\n")
 }
+
+func (h *hub) history() { h.manageHistory(false) }
 
 func (h *hub) showChat(c chat) {
 	h.clearLog()
 	h.attachments = nil
 	h.tools = nil
 	h.draftRetry = ""
+	h.quota = quotaSnapshot{}
 	h.current = c
 	if h.screen != nil {
 		var transcript strings.Builder
 		for _, t := range c.Turns {
-			fmt.Fprintf(&transcript, "\n› %s\n\n%s\n", t.Question, t.Answer)
+			fmt.Fprintf(&transcript, "\n› %s\n\n%s\n", t.message(), t.Answer)
 		}
 		h.print("%s", transcript.String())
 		return
 	}
 	for _, t := range c.Turns {
-		h.print("\nYou  › %s\n%s\n%s\n", clean(t.Question), clean(h.cfg.describe(t.Target)), clean(t.Answer))
+		h.print("\nYou  › %s\n%s\n%s\n", clean(t.message()), clean(h.cfg.describe(t.Target)), clean(t.Answer))
 	}
 }
 
 func (h *hub) reply(q string) error {
 	c := &h.current
-	if len(h.attachments) > 0 {
-		h.draftRetry = q
-	}
+	h.draftRetry = q
 	if c.Active.Profile == "" || c.Active.Model == "" {
 		h.print("Use /add-account to connect, then /model to choose a model.\n")
 		return nil
@@ -337,9 +389,19 @@ func (h *hub) reply(q string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	attachments := h.attachments
+	h.attachments = nil
+	defer func() { h.attachments = attachments }()
+	sent := turn{Target: c.Active, Question: q}
+	for _, a := range attachments {
+		sent.Attachments = append(sent.Attachments, a.name)
+	}
 	if h.screen != nil {
-		h.print("\n› %s\n\n", q)
+		h.print("\n› %s\n\n", sent.message())
 	} else {
+		if len(attachments) > 0 {
+			h.print("\nYou  › %s\n", sent.message())
+		}
 		h.print("\n%s  ·  waiting for reply…\n", clean(h.cfg.describe(c.Active)))
 	}
 	send := func(account profile, selected target) (string, thread, error) {
@@ -347,7 +409,13 @@ func (h *hub) reply(q string) error {
 		request.Active = selected
 		return h.waitReply(ctx, func(show func(string), approve func(permissionRequest) string, activity func(toolActivity)) (string, thread, error) {
 			return account.sendTurn(ctx, request, q, turnOptions{
-				show: show, approve: approve, attachments: h.attachments, interactive: h.screen != nil,
+				show: show, approve: approve, attachments: attachments, interactive: h.screen != nil,
+				history: func(prefix string) string {
+					return approve(permissionRequest{local: func() string { return h.approveHistory(account, prefix) }})
+				},
+				clarify: func(q codexQuestion) string {
+					return approve(permissionRequest{local: func() string { return h.answerQuestion(q) }})
+				},
 				activity: func(event toolActivity) {
 					event.Provider = names[account.Agent]
 					activity(event)
@@ -357,17 +425,33 @@ func (h *hub) reply(q string) error {
 	}
 	active := c.Active
 	text, t, err := send(p, active)
-	if errors.Is(err, errUsageLimit) && len(h.attachments) == 0 && ctx.Err() == nil {
+	if errors.Is(err, errUsageLimit) && ctx.Err() == nil {
+		h.refreshUsage(p)
+	}
+	if errors.Is(err, errUsageLimit) && len(attachments) == 0 && ctx.Err() == nil {
 		h.collect(false)
 		for _, next := range h.mediumAlternatives(active) {
 			if ctx.Err() != nil {
 				break
 			}
 			account, _ := h.cfg.find(next.Profile)
+			if (c.Modes[active.Profile] == "plan") != (c.Modes[next.Profile] == "plan") {
+				continue
+			}
+			if next.Profile != active.Profile {
+				title := "Send this message to " + clean(h.cfg.describe(next)) + "?"
+				if h.pick(title, []string{"Keep draft", "Send to this account"}) != 1 {
+					err = context.Canceled
+					break
+				}
+			}
 			h.print("Usage limit reached. Trying %s · %s · medium.\n\n", clean(names[account.Agent]), clean(next.Model))
 			text, t, err = send(account, next)
 			if !errors.Is(err, errUsageLimit) {
 				if err == nil {
+					if c.Active.Profile != next.Profile {
+						h.quota = quotaSnapshot{}
+					}
 					c.Active = next
 				}
 				break
@@ -378,29 +462,29 @@ func (h *hub) reply(q string) error {
 	cancel()
 	h.print("\n")
 	if stopped {
-		h.print("Cancelled.\n")
+		h.print("Cancelled. Draft kept.\n")
 		return nil
 	}
 	if err != nil {
-		if len(h.attachments) > 0 {
-			h.draftRetry = q
-			h.print("Attachments kept in your draft.\n")
-		}
-		h.print("Unable to continue: %s\n", clean(err.Error()))
+		h.print("Draft kept. %s\n", turnFailure(err))
 		if errors.Is(err, errUsageLimit) {
 			h.print("No available fallback with confirmed medium effort. Use /model to choose another model.\n")
 		}
 		return nil
 	}
-	c.Turns = append(c.Turns, turn{c.Active, q, text})
+	sent.Target, sent.Answer = c.Active, text
+	c.Turns = append(c.Turns, sent)
 	t.Seen = len(c.Turns)
 	c.Threads[c.Active.Profile] = t
-	h.attachments = nil
+	attachments = nil
 	h.draftRetry = ""
 	return h.saveChat()
 }
 
 func (h *hub) saveChat() error {
+	if h.noHistory {
+		return nil
+	}
 	prior := h.current.ID
 	if err := h.disk.record(&h.current); err != nil {
 		return err

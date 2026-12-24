@@ -33,12 +33,14 @@ Before promoting `0.2.0`, record the tested CLI versions and pass the following 
 
 | Provider | Live check |
 | --- | --- |
-| Codex | Attach a PNG, approve a file action through App Server, and see the change in `/diff`. |
+| Codex | Attach a PNG, check `/usage`, answer a planning question in `/mode`, then explicitly switch to Default and approve a file action. Verify `/diff`. |
 | Copilot | Verify account model discovery or select Auto. Approve one tool request and decline another. Confirm both turns end clearly. |
-| Antigravity | Switch from another provider in the same chat, check a reported effort, and verify follow-up context. |
+| Antigravity | Switch from another provider without sharing history, enter native Plan mode, and compare `/usage` to `agy usage`. Repeat the handoff with consent to verify follow-up context. |
 | Claude, Cursor and OpenCode | Run a discovery and reply smoke test when signed-in accounts are available. Record skipped checks explicitly. |
 
 Verify that a fresh launch is blank, `/history` restores the saved chat, and Ctrl+C during a reply keeps the terminal usable. Run clean npm installation checks on macOS, Windows, and Linux and a Yarn installation check. Keep accounts and tokens out of test fixtures. A test double can exercise quota exhaustion without using a real account's quota.
+
+On VS Code's terminal, tmux, and Windows Terminal, check clipboard image attachment or its file fallback, scrolling during a reply, and restoring the terminal after `/quit`. Have five first-time users try attaching a screenshot, planning a change, checking quota, switching accounts without sharing history, and restoring the chat. Aim for four of five to finish all tasks without help.
 
 Publish under `next` and install that tag to verify the exact registry artifact. Once the checks pass, promote the same version with `npm dist-tag add ai-hub-terminal@0.2.0 latest`.
 

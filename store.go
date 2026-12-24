@@ -17,6 +17,7 @@ import (
 type profile struct {
 	ID, Agent, Label, Home string
 	AutoLabel              bool
+	PassEnv                []string `json:",omitempty"`
 }
 type target struct{ Profile, Model, Effort string }
 type settings struct {
@@ -26,11 +27,25 @@ type settings struct {
 type turn struct {
 	Target           target
 	Question, Answer string
+	Attachments      []string `json:",omitempty"`
 }
+
+func (t turn) message() string {
+	if len(t.Attachments) == 0 {
+		return t.Question
+	}
+	files := "[" + strings.Join(t.Attachments, "] [") + "]"
+	if t.Question == "" {
+		return files
+	}
+	return t.Question + "\n  " + files
+}
+
 type thread struct {
 	ID             string
 	Seen           int
 	ReportedEffort string `json:",omitempty"`
+	Mode           string `json:",omitempty"`
 }
 type chat struct {
 	ID      string
@@ -39,6 +54,7 @@ type chat struct {
 	Active  target
 	Turns   []turn
 	Threads map[string]thread
+	Modes   map[string]string `json:",omitempty"`
 }
 
 // Summary stays first on disk so opening the picker never reads whole transcripts.
@@ -141,7 +157,11 @@ func (s store) record(c *chat) error {
 		c.ID = uniqueID()
 	}
 	c.Updated = time.Now()
-	head := summary{c.ID, short(c.Turns[0].Question, 100), c.Updated, c.Active}
+	title := c.Turns[0].Question
+	if title == "" {
+		title = c.Turns[0].message()
+	}
+	head := summary{c.ID, short(title, 100), c.Updated, c.Active}
 	return writeJSON(filepath.Join(s.chatDir(), c.ID+".json"), savedChat{head, *c})
 }
 func (s store) restore(id string) (chat, error) {
@@ -164,6 +184,17 @@ func (s store) restore(id string) (chat, error) {
 		c.Threads = map[string]thread{}
 	}
 	return c, nil
+}
+
+func (s store) deleteChat(c chat) error {
+	current, err := s.restore(c.ID)
+	if err != nil {
+		return err
+	}
+	if !current.Updated.Equal(c.Updated) {
+		return errors.New("chat changed")
+	}
+	return os.Remove(filepath.Join(s.chatDir(), c.ID+".json"))
 }
 
 func readSummary(path string) (summary, error) {
