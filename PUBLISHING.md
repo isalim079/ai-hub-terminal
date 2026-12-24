@@ -20,16 +20,17 @@ Run the tests before packing. The archive contains the launcher, six native exec
 
 ```sh
 npm test
+mkdir -p releases
 npm pack --pack-destination releases
-npm publish ./releases/ai-hub-terminal-0.2.0.tgz --access public --tag next --dry-run
-npm publish ./releases/ai-hub-terminal-0.2.0.tgz --access public --tag next
+npm publish ./releases/ai-hub-terminal-0.3.0.tgz --access public --tag next --dry-run
+npm publish ./releases/ai-hub-terminal-0.3.0.tgz --access public --tag next
 ```
 
 Complete npm’s authentication prompt. Keep tokens, recovery codes and one-time passwords private.
 
 ## Release checks
 
-Before promoting `0.2.0`, record the tested CLI versions and pass the following checks in a disposable Git project.
+Before promoting `0.3.0`, record the tested CLI versions and pass the following checks in a disposable Git project.
 
 | Provider | Live check |
 | --- | --- |
@@ -42,7 +43,7 @@ Verify that a fresh launch is blank, `/history` restores the saved chat, and Ctr
 
 On VS Code's terminal, tmux, and Windows Terminal, check clipboard image attachment or its file fallback, scrolling during a reply, and restoring the terminal after `/quit`. Have five first-time users try attaching a screenshot, planning a change, checking quota, switching accounts without sharing history, and restoring the chat. Aim for four of five to finish all tasks without help.
 
-Publish under `next` and install that tag to verify the exact registry artifact. Once the checks pass, promote the same version with `npm dist-tag add ai-hub-terminal@0.2.0 latest`.
+Publish under `next` and install that tag to verify the exact registry artifact. Once the checks pass, promote the same version with `npm dist-tag add ai-hub-terminal@0.3.0 latest`.
 
 ## Verify the public package
 
@@ -60,4 +61,4 @@ ai-hub --version
 
 ## Later releases
 
-Use a new version for every release. With Node.js, npm and Go installed, change the version in `package.json`, run `npm test`, then run `npm pack --pack-destination releases`. Use the new archive filename in the publish command. The build embeds the npm version in all six executables.
+Use a new version for every release. With Node.js, npm and Go installed, update the version in `package.json` and `main.go`, run `npm test`, then run `npm pack --pack-destination releases`. Use the new archive filename in the publish command. The build embeds the npm version in all six executables.

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 const help = `
   Enter       Send a message in the current chat
